@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 
 if (!process.env.ANTHROPIC_API_KEY) {
-  console.error("ANTHROPIC_API_KEY is not set. Set it, then open a new terminal.");
+  console.error("ANTHROPIC_API_KEY is not set. Add it to .env, then run again.");
   process.exit(1);
 }
 
