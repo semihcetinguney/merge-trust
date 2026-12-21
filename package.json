@@ -4,7 +4,7 @@
   "description": "Proves a claimed fix with a test that fails on the old code and passes on the new code.",
   "scripts": {
     "build": "tsc",
-    "hello": "tsx src/hello.ts"
+    "hello": "tsx --env-file=.env src/hello.ts"
   },
   "repository": {
     "type": "git",
