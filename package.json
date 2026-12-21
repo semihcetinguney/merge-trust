@@ -1,0 +1,33 @@
+{
+  "name": "merge-trust",
+  "version": "0.1.0",
+  "description": "Proves a claimed fix with a test that fails on the old code and passes on the new code.",
+  "scripts": {
+    "build": "tsc",
+    "hello": "tsx src/hello.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/semihcetinguney/merge-trust.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/semihcetinguney/merge-trust/issues"
+  },
+  "homepage": "https://github.com/semihcetinguney/merge-trust#readme",
+  "bin": {
+    "mergetrust": "dist/cli.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "commander": "^15.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}
