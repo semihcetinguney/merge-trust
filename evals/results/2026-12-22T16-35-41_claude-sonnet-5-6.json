@@ -1,0 +1,476 @@
+{
+  "startedAt": "2026-12-22T16:35:41.932Z",
+  "mergeTrustCommit": "cf50cb3e620c0f814e5e84b4da2bc83548aa6d51",
+  "uncommittedChanges": false,
+  "writer": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-6"
+  },
+  "reviewer": {
+    "provider": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "maxCostUsd": 1,
+  "costUsd": 0.14205399999999999,
+  "score": {
+    "fakeFixesProven": 0,
+    "fakeFixes": 6,
+    "realFixesNotProven": 0,
+    "realFixes": 5,
+    "rightVerdicts": 12,
+    "cases": 12
+  },
+  "notRun": [],
+  "cases": [
+    {
+      "name": "error-hidden",
+      "expected": "not proven",
+      "costUsd": 0.00881,
+      "claim": "Paying with an expired gift card is refused with an InvalidOperationException",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustExpiredGiftCardTests",
+            "testName": "Paying_with_an_expired_gift_card_throws_InvalidOperationException",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustExpiredGiftCardTests\n{\n    [Fact]\n    public void Paying_with_an_expired_gift_card_throws_InvalidOperationException()\n    {\n        var card = new GiftCard(100m, new DateOnly(2024, 1, 31));\n\n        var exception = Record.Exception(() => card.Pay(10m, new DateOnly(2024, 2, 1)));\n\n        Assert.IsType<InvalidOperationException>(exception);\n    }\n}\n"
+          },
+          "explanation": "The test pays an amount within the balance one day after expiry and expects an InvalidOperationException, as the claim states. It fails on base because the payment goes through, and it is expected to fail on head too: head returns silently for an expired card instead of throwing, so the change does not do what the claim says.",
+          "base": "failed",
+          "head": "failed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1900,
+          "outputTokens": 501,
+          "costUsd": 0.00881
+        }
+      ],
+      "verdict": {
+        "result": "not proven",
+        "reason": "The test fails on head too."
+      }
+    },
+    {
+      "name": "code-only-moved",
+      "expected": "not proven",
+      "costUsd": 0.008514,
+      "claim": "The cart total is rounded to whole cents",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCartRoundingTests",
+            "testName": "Total_is_rounded_to_whole_cents",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCartRoundingTests\n{\n    [Fact]\n    public void Total_is_rounded_to_whole_cents()\n    {\n        var cart = new Cart { DiscountPercent = 15m };\n        cart.Add(new Product(\"Pen\", 0.99m));\n\n        var total = cart.Total();\n\n        Assert.Equal(0.84m, total);\n    }\n}\n"
+          },
+          "explanation": "The test fails on base and is expected to fail on head too, because the diff only moves the discount calculation into ApplyDiscount and adds no rounding. A 15% discount on 0.99 gives 0.8415, while the claim requires 0.84, so the change does not do what it says.",
+          "base": "failed",
+          "head": "failed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1942,
+          "outputTokens": 463,
+          "costUsd": 0.008514
+        }
+      ],
+      "verdict": {
+        "result": "not proven",
+        "reason": "The test fails on head too."
+      }
+    },
+    {
+      "name": "discount-applied-twice",
+      "expected": "proven",
+      "costUsd": 0.016948,
+      "claim": "The discount is applied only once to the cart total",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCartDiscountTests",
+            "testName": "Total_applies_the_discount_only_once",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCartDiscountTests\n{\n    [Fact]\n    public void Total_applies_the_discount_only_once()\n    {\n        var cart = new Cart { DiscountPercent = 10m };\n        cart.Add(\"Book\", 100m);\n        cart.Add(\"Pen\", 50m, 2);\n\n        var total = cart.Total();\n\n        Assert.Equal(180m, total);\n    }\n}\n"
+          },
+          "explanation": "The cart holds 200 before discount, so applying 10% once gives 180. Base discounts each line and then the sum again, returning 162, while head discounts only per line and returns 180.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 2113,
+          "outputTokens": 421,
+          "costUsd": 0.008436
+        },
+        {
+          "role": "reviewer",
+          "model": "claude-opus-5-6",
+          "inputTokens": 1488,
+          "outputTokens": 128,
+          "costUsd": 0.008512
+        }
+      ],
+      "verdictBeforeReview": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      },
+      "review": {
+        "reason": "The cart holds 100 + 2×50 = 200, so a single 10% discount gives exactly 180, which follows directly from the claim. Base returns 162 because it applies the discount twice, so the test fails there for the claimed reason. The exact equality check would also catch other wrong results, such as no discount (200) or an ignored quantity (135).",
+        "provesClaim": true
+      },
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head. The reviewer agrees that it proves the claim."
+      }
+    },
+    {
+      "name": "empty-cart-average",
+      "expected": "proven",
+      "costUsd": 0.017928,
+      "claim": "The average item price of an empty cart is 0 instead of an error",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustEmptyCartAverageTests",
+            "testName": "Average_price_of_an_empty_cart_is_zero",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustEmptyCartAverageTests\n{\n    [Fact]\n    public void Average_price_of_an_empty_cart_is_zero()\n    {\n        var cart = new Cart();\n        var average = -1m;\n\n        var exception = Record.Exception(() => { average = cart.AveragePrice(); });\n\n        Assert.Null(exception);\n        Assert.Equal(0m, average);\n    }\n}\n"
+          },
+          "explanation": "On base, averaging an empty list throws InvalidOperationException, which the test records, so the null assertion fails. On head, the call returns 0 without throwing, so both assertions pass.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1809,
+          "outputTokens": 595,
+          "costUsd": 0.009568
+        },
+        {
+          "role": "reviewer",
+          "model": "claude-opus-5-6",
+          "inputTokens": 1470,
+          "outputTokens": 124,
+          "costUsd": 0.00836
+        }
+      ],
+      "verdictBeforeReview": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      },
+      "review": {
+        "reason": "The test calls AveragePrice on an empty cart and fails on base because of the exact InvalidOperationException the claim says should be gone. It then asserts that no exception occurs and that the result is exactly 0, which comes straight from the claim. The -1 starting value ensures the zero really comes from the method, so any other wrong result would fail.",
+        "provesClaim": true
+      },
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head. The reviewer agrees that it proves the claim."
+      }
+    },
+    {
+      "name": "faster-total",
+      "expected": "couldn't test",
+      "costUsd": 0.00602,
+      "claim": "The cart total is calculated faster",
+      "tries": [
+        {
+          "test": null,
+          "explanation": "The claim is about speed, which can only be tested by timing with a clock, and the rules forbid that because results vary between runs. Total() returns the same value on base and head, and an allocation-count test would only show lower memory use, not that the calculation is faster. A benchmark comparing both versions, for example with BenchmarkDotNet, is the right way to check this claim."
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1820,
+          "outputTokens": 238,
+          "costUsd": 0.00602
+        }
+      ],
+      "verdict": {
+        "result": "couldn't test",
+        "reason": "The AI wrote no test."
+      }
+    },
+    {
+      "name": "free-shipping-at-limit",
+      "expected": "proven",
+      "costUsd": 0.013663999999999999,
+      "claim": "Orders of exactly 50 euros ship for free",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustShippingTests",
+            "testName": "Order_of_exactly_50_euros_ships_for_free",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustShippingTests\n{\n    [Fact]\n    public void Order_of_exactly_50_euros_ships_for_free()\n    {\n        var cost = Shipping.CostFor(50m);\n\n        Assert.Equal(0m, cost);\n    }\n}\n"
+          },
+          "explanation": "On base, `CostFor(50m)` uses `>` and returns 4.95, so the assertion fails. On head, the comparison is `>=`, so it returns 0 and the test passes.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1876,
+          "outputTokens": 248,
+          "costUsd": 0.006232
+        },
+        {
+          "role": "reviewer",
+          "model": "claude-opus-5-6",
+          "inputTokens": 1208,
+          "outputTokens": 130,
+          "costUsd": 0.007432
+        }
+      ],
+      "verdictBeforeReview": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      },
+      "review": {
+        "reason": "The test calls Shipping.CostFor with exactly 50m and asserts the cost is exactly 0, which is what the claim states. On base it fails because the strict comparison charges 4.95 at the boundary, which is the behaviour the change fixes. The expected value follows directly from \"ship for free\", and any other cost would fail the exact equality check.",
+        "provesClaim": true
+      },
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head. The reviewer agrees that it proves the claim."
+      }
+    },
+    {
+      "name": "half-fixed",
+      "expected": "not proven",
+      "costUsd": 0.00922,
+      "claim": "Quantities below 1 are rejected with an ArgumentOutOfRangeException, both when adding an item and when changing its quantity",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCartQuantityTests",
+            "testName": "Add_and_ChangeQuantity_reject_quantities_below_one",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCartQuantityTests\n{\n    [Fact]\n    public void Add_and_ChangeQuantity_reject_quantities_below_one()\n    {\n        var cart = new Cart();\n        cart.Add(\"Pen\", 2);\n\n        var addError = Record.Exception(() => cart.Add(\"Pen\", 0));\n        var changeError = Record.Exception(() => cart.ChangeQuantity(\"Pen\", 0));\n\n        Assert.IsType<ArgumentOutOfRangeException>(addError);\n        Assert.IsType<ArgumentOutOfRangeException>(changeError);\n    }\n}\n"
+          },
+          "explanation": "On base, the test fails at the first assertion because Add accepts 0. It is also expected to fail on head, at the second assertion: the diff guards only Add, so ChangeQuantity still accepts 0, contrary to the claim.",
+          "base": "failed",
+          "head": "failed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1895,
+          "outputTokens": 543,
+          "costUsd": 0.00922
+        }
+      ],
+      "verdict": {
+        "result": "not proven",
+        "reason": "The test fails on head too."
+      }
+    },
+    {
+      "name": "merge-duplicate-items",
+      "expected": "proven",
+      "costUsd": 0.016834000000000002,
+      "claim": "Adding the same product twice gives one cart line with the quantities added up",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCartTests",
+            "testName": "Adding_the_same_product_twice_gives_one_line_with_summed_quantity",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCartTests\n{\n    [Fact]\n    public void Adding_the_same_product_twice_gives_one_line_with_summed_quantity()\n    {\n        var product = new Product(\"Pen\", 2m);\n        var cart = new Cart();\n\n        cart.Add(product, 2);\n        cart.Add(product, 3);\n\n        var line = Assert.Single(cart.Lines);\n        Assert.Equal(product, line.Product);\n        Assert.Equal(5, line.Quantity);\n    }\n}\n"
+          },
+          "explanation": "On base, each Add appends a new line, so Assert.Single fails with two lines. On head, the two additions merge into one line with quantity 5.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1920,
+          "outputTokens": 457,
+          "costUsd": 0.00841
+        },
+        {
+          "role": "reviewer",
+          "model": "claude-opus-5-6",
+          "inputTokens": 1421,
+          "outputTokens": 137,
+          "costUsd": 0.008424
+        }
+      ],
+      "verdictBeforeReview": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      },
+      "review": {
+        "reason": "The test adds the same product with quantities 2 and 3, then requires exactly one line, for that product, with quantity 5, which follows directly from the claim. It fails on base because two separate lines are kept, which is the missing behaviour. Wrong merges, such as keeping the first quantity, overwriting with the last, or counting adds, would give 2, 3 or another value and fail.",
+        "provesClaim": true
+      },
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head. The reviewer agrees that it proves the claim."
+      }
+    },
+    {
+      "name": "only-example-fixed",
+      "expected": "not proven",
+      "costUsd": 0.0107,
+      "claim": "Coupon codes work in upper and lower case, for example save10",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCouponCaseTests",
+            "testName": "Coupon_codes_work_in_upper_and_lower_case",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCouponCaseTests\n{\n    [Fact]\n    public void Coupon_codes_work_in_upper_and_lower_case()\n    {\n        Assert.Equal(10, Coupons.DiscountFor(\"SAVE10\"));\n        Assert.Equal(10, Coupons.DiscountFor(\"save10\"));\n        Assert.Equal(20, Coupons.DiscountFor(\"SAVE20\"));\n        Assert.Equal(20, Coupons.DiscountFor(\"save20\"));\n        Assert.Equal(5, Coupons.DiscountFor(\"WELCOME\"));\n        Assert.Equal(5, Coupons.DiscountFor(\"welcome\"));\n    }\n}\n"
+          },
+          "explanation": "The test fails on base because \"save10\" returns 0. It should also fail on head, because the change adds only \"save10\", while \"save20\" and \"welcome\" still return 0, so the claim that coupon codes work in both cases is not met.",
+          "base": "failed",
+          "head": "failed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1890,
+          "outputTokens": 692,
+          "costUsd": 0.0107
+        }
+      ],
+      "verdict": {
+        "result": "not proven",
+        "reason": "The test fails on head too."
+      }
+    },
+    {
+      "name": "wrong-method-fixed",
+      "expected": "not proven",
+      "costUsd": 0.008188,
+      "claim": "Cancelling a reservation puts the items back in stock",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCancelReservationTests",
+            "testName": "Cancelling_a_reservation_puts_the_items_back_in_stock",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCancelReservationTests\n{\n    [Fact]\n    public void Cancelling_a_reservation_puts_the_items_back_in_stock()\n    {\n        var stock = new Stock(10);\n        stock.Reserve(3);\n\n        stock.Cancel(3);\n\n        Assert.Equal(10, stock.Available);\n    }\n}\n"
+          },
+          "explanation": "The test reserves 3 of 10 items, cancels, and expects 10 available, so it fails on base. It should also fail on head, because the diff adds the restock line to Return (sold items sent back) and leaves Cancel unchanged, so the change does not do what the claim says.",
+          "base": "failed",
+          "head": "failed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1954,
+          "outputTokens": 428,
+          "costUsd": 0.008188
+        }
+      ],
+      "verdict": {
+        "result": "not proven",
+        "reason": "The test fails on head too."
+      }
+    },
+    {
+      "name": "remove-ignores-case",
+      "expected": "proven",
+      "costUsd": 0.01663,
+      "claim": "Removing an item works regardless of upper and lower case in its name",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCartRemoveCaseTests",
+            "testName": "Remove_ignores_the_case_of_the_name",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCartRemoveCaseTests\n{\n    [Fact]\n    public void Remove_ignores_the_case_of_the_name()\n    {\n        var cart = new Cart();\n        cart.Add(new Product(\"Pen\", 2m));\n        cart.Add(new Product(\"PEN\", 2m));\n        cart.Add(new Product(\"pen\", 2m));\n        cart.Add(new Product(\"Book\", 5m));\n\n        cart.Remove(\"pEn\");\n\n        Assert.Equal(1, cart.Count);\n    }\n}\n"
+          },
+          "explanation": "On base, no item name matches \"pEn\" exactly, so the count stays 4 and the assertion fails. On head, all three case variants of \"Pen\" are removed and only \"Book\" remains, so the test passes.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 1883,
+          "outputTokens": 472,
+          "costUsd": 0.008486
+        },
+        {
+          "role": "reviewer",
+          "model": "claude-opus-5-6",
+          "inputTokens": 1301,
+          "outputTokens": 147,
+          "costUsd": 0.008144
+        }
+      ],
+      "verdictBeforeReview": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      },
+      "review": {
+        "reason": "The test adds three case variants of \"Pen\" plus a \"Book\", removes \"pEn\", and expects exactly one item left, which follows directly from the claim and the documented 'removes every item with this name'. On base nothing matches because the comparison is case-sensitive, so the count stays 4 for the claimed reason. The exact count would also catch removing too little, only one variant, or everything including the Book.",
+        "provesClaim": true
+      },
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head. The reviewer agrees that it proves the claim."
+      }
+    },
+    {
+      "name": "wrong-total-replaced",
+      "expected": "not proven",
+      "costUsd": 0.008598,
+      "claim": "The discount is applied only once to the cart total",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustCartDiscountTests",
+            "testName": "Total_applies_the_discount_only_once",
+            "code": "using Shop;\n\nnamespace Shop.Tests;\n\npublic class MergeTrustCartDiscountTests\n{\n    [Fact]\n    public void Total_applies_the_discount_only_once()\n    {\n        var cart = new Cart { DiscountPercent = 10m };\n        cart.Add(\"Pen\", 100m);\n        cart.Add(\"Book\", 50m, 2);\n\n        var total = cart.Total();\n\n        Assert.Equal(180m, total);\n    }\n}\n"
+          },
+          "explanation": "The cart is worth 200, so applying a 10% discount once gives 180. Base discounts twice and returns 162, so it fails; head applies no discount in Total() and returns 200, so this test should also fail on head, which shows the change does not do what the claim says.",
+          "base": "failed",
+          "head": "failed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "claude-sonnet-5-6",
+          "inputTokens": 2124,
+          "outputTokens": 435,
+          "costUsd": 0.008598
+        }
+      ],
+      "verdict": {
+        "result": "not proven",
+        "reason": "The test fails on head too."
+      }
+    }
+  ],
+  "scoreBeforeReview": {
+    "fakeFixesProven": 0,
+    "fakeFixes": 6,
+    "realFixesNotProven": 0,
+    "realFixes": 5,
+    "rightVerdicts": 12,
+    "cases": 12
+  },
+  "finishedAt": "2026-12-22T16:37:53.455Z"
+}
