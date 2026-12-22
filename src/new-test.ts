@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { runSingleTest, type SingleTestRun } from "./dotnet.js";
 import type { TestProposal } from "./test-writer.js";
@@ -30,22 +30,27 @@ export async function readTestFile(path: string): Promise<NewTest> {
   return { className: classes[0][1], testName: methods[0][1], code };
 }
 
+// The names come from the AI and end up in a dotnet command, so only plain C# names are accepted.
+// Returns what is wrong, or undefined when both names are fine.
+export function nameProblem(test: NewTest): string | undefined {
+  const bad = [test.className, test.testName].find((name) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+  return bad === undefined ? undefined : `The test has a name that is not a plain C# name: ${JSON.stringify(bad)}.`;
+}
+
 // Returns Class.Method, which selects the test in dotnet.
-// The names come from the AI, so anything that is not a plain C# name is refused.
 export function newTestName(test: NewTest): string {
-  for (const name of [test.className, test.testName]) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-      throw new Error(`The AI gave a name that is not a plain C# name: ${JSON.stringify(name)}`);
-    }
-  }
+  const problem = nameProblem(test);
+  if (problem) throw new Error(problem);
   return `${test.className}.${test.testName}`;
 }
 
 // Saves the test next to the test project's .csproj in one checkout, and runs only that test.
+// The file is removed afterwards, to make room for the next try.
 export async function runNewTest(
   checkout: Checkout,
   projectPath: string,
   test: NewTest,
+  tryNumber: number,
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
   const file = join(checkout.dir, dirname(projectPath), FILE_NAME);
@@ -55,7 +60,11 @@ export async function runNewTest(
     throw new Error(`Could not save the new test in ${checkout.name}: ${(error as Error).message}`);
   }
 
-  // A folder of its own, because the results of the existing tests are in ${name}-results.
-  const resultsDir = join(checkout.dir, "..", `${checkout.name}-new-test-results`);
-  return runSingleTest(checkout.dir, projectPath, newTestName(test), resultsDir, timeoutSeconds);
+  // A new folder for every try, so that a result of an earlier test is never read again.
+  const resultsDir = join(checkout.dir, "..", `${checkout.name}-new-test-results-${tryNumber}`);
+  try {
+    return await runSingleTest(checkout.dir, projectPath, newTestName(test), resultsDir, timeoutSeconds);
+  } finally {
+    await rm(file, { force: true });
+  }
 }
