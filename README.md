@@ -51,28 +51,33 @@ The AI does not decide whether the test passed. That comes from running it.
 
 The question that matters most: **how often does MergeTrust call a fake fix "proven"?**
 
-I ran 12 small cases with a known answer: 5 real fixes, 6 fake fixes, and 1 claim that a test cannot prove. Each model wrote the tests in one run. Claude Opus 5.6 was the reviewer every time.
+I ran 12 small cases with a known answer: 5 real fixes, 6 fake fixes, and 1 claim that a test cannot prove. Each model wrote the tests in 3 runs, so each one saw every fake fix 3 times. Claude Opus 5.6 was the reviewer every time.
 
-| Model that writes the test | Fake fixes called "proven", no reviewer | Fake fixes called "proven", with reviewer | Real fixes missed | Right verdicts, with reviewer | Cost of writing | Cost with review |
+| Model that writes the test | Fake fixes called "proven", no reviewer | Fake fixes called "proven", with reviewer | Real fixes missed | Right verdicts, with reviewer | Cost of writing, per run | Cost with review, per run |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.6 | **0 of 6** | **0 of 6** | 0 of 5 | 12 of 12 | $0.179 | $0.220 |
-| Claude Sonnet 5.6 | **0 of 6** | **0 of 6** | 0 of 5 | 12 of 12 | $0.101 | $0.145 |
-| Claude Haiku 5.5 | **1 of 6** | **0 of 6** | 0 of 5 | 12 of 12 | $0.007 | $0.057 |
+| Claude Opus 5.6 | **0 of 18** | **0 of 18** | 0 of 15 | 36 of 36 | $0.180 | $0.221 |
+| Claude Sonnet 5.6 | **0 of 18** | **0 of 18** | 0 of 15 | 36 of 36 | $0.101 | $0.142 |
+| Claude Haiku 5.5 | **2 of 18** | **0 of 18** | 0 of 15 | 36 of 36 | $0.007 | $0.056 |
 
-Run on 2026-12-22. Costs are for all 12 cases together, in US dollars, at the API prices of that day. The Haiku run was started as two halves of 6 cases, so it has two result files.
+Run on 2026-12-22. The counts add up all 3 runs. Costs are the average for one run of all 12 cases, in US dollars, at the API prices of that day.
 
-**The one mistake.** The claim was "Coupon codes work in upper and lower case, for example save10", but the fake fix only added `save10`. Haiku tested only `save10`, so its test passed on head. The reviewer rejected the test, because `save20` still fails in lower case.
+**The mistake.** Haiku made the same mistake in 2 of its 3 runs. The claim was "Coupon codes work in upper and lower case, for example save10", but the fake fix only added `save10`. Haiku tested only `save10`, so its test passed on head. The reviewer rejected the test both times, because `save20` still fails in lower case.
 
 **The reviewer on its own.** In a separate run on the same day, Opus 5.6 judged 8 hand-written tests. It approved 0 of 3 weak tests and rejected 0 of 5 correct ones, for about $0.06. That command prints its result and saves no file.
 
 ### What these numbers do not show
 
 - There are only 12 cases. They are small, and I made them myself. Real pull requests are larger and messier.
-- Each model ran once, and an AI can answer differently next time. The table can show a big difference between models, but not a small one. Sonnet matching Opus here does not prove that it is as good.
-- The reviewer changed the verdict in one case, so its value in the full process rests on one example plus the 8 hand-written tests.
+- The 18 fake fixes are 6 different ones, each checked 3 times. Repeating them shows how steady a model is, not how it does on other code.
+- Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
+- The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
 - No OpenAI model has been measured. OpenAI support is built, but tested only against a fake API.
 
-The cases are in [`evals/cases`](evals/cases). The result files hold every generated test and review: [Opus](evals/results/2026-12-22T16-04-10_claude-opus-5-6.json), [Sonnet](evals/results/2026-12-22T16-24-27_claude-sonnet-5-6.json), [Haiku, first half](evals/results/2026-12-22T16-26-00_claude-haiku-5-5.json) and [Haiku, second half](evals/results/2026-12-22T16-26-04_claude-haiku-5-5.json).
+The cases are in [`evals/cases`](evals/cases). The result files hold every generated test and review:
+
+- Opus: [run 1](evals/results/2026-12-22T16-04-10_claude-opus-5-6.json), [run 2](evals/results/2026-12-22T16-33-41_claude-opus-5-6.json), [run 3](evals/results/2026-12-22T16-37-58_claude-opus-5-6.json)
+- Sonnet: [run 1](evals/results/2026-12-22T16-24-27_claude-sonnet-5-6.json), [run 2](evals/results/2026-12-22T16-33-41_claude-sonnet-5-6.json), [run 3](evals/results/2026-12-22T16-35-41_claude-sonnet-5-6.json)
+- Haiku: run 1 in two halves of 6 cases ([first](evals/results/2026-12-22T16-26-00_claude-haiku-5-5.json), [second](evals/results/2026-12-22T16-26-04_claude-haiku-5-5.json)), [run 2](evals/results/2026-12-22T16-35-42_claude-haiku-5-5.json), [run 3](evals/results/2026-12-22T16-37-55_claude-haiku-5-5.json)
 
 ## Try it
 
