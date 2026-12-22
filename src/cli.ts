@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { join, resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
-import { AnthropicProvider, DEFAULT_MODEL } from "./anthropic.js";
 import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
 import { newTestName, readTestFile, runNewTest } from "./new-test.js";
+import { PROVIDERS, type ProviderName } from "./providers.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { testClaim, type TrySteps } from "./retry.js";
 import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, writeTest } from "./test-writer.js";
@@ -20,7 +20,8 @@ interface CheckOptions {
   timeout: number;
   testProject?: string;
   testFile?: string[];
-  model: string;
+  provider: ProviderName;
+  model?: string;
   retries: number;
   dryRun?: boolean;
 }
@@ -50,14 +51,19 @@ program
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
       .conflicts("dryRun"),
   )
-  .option("--model <id>", "Claude model that writes the test", DEFAULT_MODEL)
+  .addOption(
+    new Option("--provider <name>", "company whose AI writes the test").choices(Object.keys(PROVIDERS)).default("anthropic"),
+  )
+  .option("--model <id>", `model that writes the test (default: ${defaultModels()})`)
   .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
   .action(async (options: CheckOptions) => {
     // Checked first, so a missing key is not noticed only after the builds.
-    const apiKey = process.env.ANTHROPIC_API_KEY;
+    const providerInfo = PROVIDERS[options.provider];
+    const model = options.model ?? providerInfo.defaultModel;
+    const apiKey = process.env[providerInfo.apiKeyName];
     if (!apiKey && !options.dryRun && !options.testFile) {
-      throw new Error("ANTHROPIC_API_KEY is not set. Set it, or use --dry-run or --test-file to run without the AI.");
+      throw new Error(`${providerInfo.apiKeyName} is not set. Set it, or use --dry-run or --test-file to run without the AI.`);
     }
     if (options.testFile && options.testFile.length > options.retries + 1) {
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
@@ -126,12 +132,12 @@ program
 
       const firstPrompt = buildPrompt(options.claim, context);
       if (options.dryRun || !apiKey) {
-        console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
+        console.log(`Dry run: nothing was sent. This would go to ${options.provider}, model ${model}:`);
         console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
         return undefined;
       }
 
-      const provider = new AnthropicProvider(apiKey, options.model);
+      const provider = providerInfo.create(apiKey, model);
       const costs: (number | undefined)[] = [];
       try {
         return await testClaim(maxTries, {
@@ -139,7 +145,7 @@ program
           write: async (tryNumber, failed) => {
             console.log();
             if (failed) console.log(failed.problem);
-            console.log(`Try ${tryNumber} of ${maxTries}: asking ${options.model} to write a test...`);
+            console.log(`Try ${tryNumber} of ${maxTries}: asking ${model} to write a test...`);
             const prompt = failed ? buildRetryPrompt(firstPrompt, failed, checkoutDirs) : firstPrompt;
             const answer = await writeTest(provider, prompt);
             costs.push(answer.costUsd);
@@ -192,6 +198,13 @@ async function describe(checkout: Checkout): Promise<void> {
 // "Base:" or "Head:", padded so the lines after it line up.
 function label(checkout: Checkout): string {
   return `${checkout.name[0].toUpperCase()}${checkout.name.slice(1)}:`.padEnd(6);
+}
+
+// Such as "model-a for anthropic, model-b for openai".
+function defaultModels(): string {
+  return Object.entries(PROVIDERS)
+    .map(([name, { defaultModel }]) => `${defaultModel} for ${name}`)
+    .join(", ");
 }
 
 // Undefined when one of the costs is not known.

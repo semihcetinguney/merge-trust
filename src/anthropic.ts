@@ -1,15 +1,15 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import type { AIAnswer, AIProvider, AIRequest } from "./provider.js";
+import { calculateCost, parseJson, type AIAnswer, type AIProvider, type AIRequest, type Prices } from "./provider.js";
 
-export const DEFAULT_MODEL = "claude-opus-5-6";
+export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6";
 
 // The most one answer may use, including the model's thinking. This also limits the cost.
 const MAX_OUTPUT_TOKENS = 16_000;
 
 // US dollars per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
 // on 2026-12-22. Used only to show the cost, so an unknown model still works.
-const PRICES: Record<string, { input: number; output: number }> = {
+const PRICES: Prices = {
   "claude-opus-5-6": { input: 4, output: 20 },
   "claude-opus-5-5": { input: 4, output: 20 },
   "claude-sonnet-5-6": { input: 2, output: 10 },
@@ -61,23 +61,9 @@ export class AnthropicProvider implements AIProvider {
       model: response.model,
       inputTokens,
       outputTokens,
-      costUsd: cost(this.model, inputTokens, outputTokens),
+      costUsd: calculateCost(PRICES, this.model, inputTokens, outputTokens),
     };
   }
-}
-
-// Returns undefined for invalid JSON, which the schema check then rejects.
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function cost(model: string, inputTokens: number, outputTokens: number): number | undefined {
-  const price = PRICES[model];
-  return price && (inputTokens * price.input + outputTokens * price.output) / 1_000_000;
 }
 
 function explain(error: unknown, model: string): string {
