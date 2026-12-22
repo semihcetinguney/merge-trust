@@ -21,9 +21,12 @@ export interface TestRun {
 
 // The result of running one chosen test on one version of the code.
 export interface SingleTestRun {
-  result: "passed" | "failed" | "did not build" | "did not run";
+  // "failed" means that an assertion failed. Any other exception is "crashed".
+  result: "passed" | "failed" | "crashed" | "timed out" | "did not build" | "did not run";
   details: string; // the failure message or the last lines of dotnet's output; empty when it passed
 }
+
+class TimeLimitError extends Error {}
 
 // How many lines of dotnet's output to show when something goes wrong.
 const TAIL_LINES = 30;
@@ -80,7 +83,23 @@ export async function runDotnetTests(dir: string, resultsDir: string, timeoutSec
 
 // Builds one test project in `dir` and runs only the test called `testName` (Class.Method).
 // `resultsDir` must be a new folder, so that no older report is read.
+// A timeout is a normal result here, because the new test itself may never finish.
 export async function runSingleTest(
+  dir: string,
+  projectPath: string,
+  testName: string,
+  resultsDir: string,
+  timeoutSeconds: number,
+): Promise<SingleTestRun> {
+  try {
+    return await buildAndRunSingleTest(dir, projectPath, testName, resultsDir, timeoutSeconds);
+  } catch (error) {
+    if (error instanceof TimeLimitError) return { result: "timed out", details: error.message };
+    throw error;
+  }
+}
+
+async function buildAndRunSingleTest(
   dir: string,
   projectPath: string,
   testName: string,
@@ -105,8 +124,10 @@ export async function runSingleTest(
 
   // A project for several .NET versions reports the test once for each version.
   const tests = await readTrxReports(resultsDir);
-  const failure = tests.find((t) => isFailure(t.outcome));
-  if (failure) return { result: "failed", details: failure.message || tail(test.output) };
+  const failures = tests.filter((t) => isFailure(t.outcome));
+  const crash = failures.find((t) => isCrash(t.message));
+  if (crash) return { result: "crashed", details: crash.message || tail(test.output) };
+  if (failures.length > 0) return { result: "failed", details: failures[0].message };
 
   // dotnet also exits with 0 when no test matches, so only the report proves that the test ran.
   if (test.exitCode === 0 && tests.length > 0 && tests.every((t) => t.outcome === "Passed")) {
@@ -125,7 +146,7 @@ function startTimeLimit(dir: string, timeoutSeconds: number) {
     const remainingMs = Math.max(1, (timeoutSeconds - elapsed()) * 1000);
     const result = await runWithTimeout("dotnet", args, dir, remainingMs);
     if (result.timedOut) {
-      throw new Error(
+      throw new TimeLimitError(
         `Build and tests took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
       );
     }
@@ -141,6 +162,19 @@ function trxArgs(resultsDir: string): string[] {
 
 function isFailure(outcome: string): boolean {
   return ["Failed", "Error", "Timeout", "Aborted"].includes(outcome);
+}
+
+// Tells an exception apart from a failed assertion, by the message that xUnit reports.
+// For an exception it starts with the type, such as "System.InvalidOperationException : ...".
+// For a failed assertion it does not. When in doubt this returns true, because
+// a crash that counts as a failed assertion could look like proof.
+function isCrash(message: string): boolean {
+  if (message === "") return true;
+  // xUnit's own errors have no type in front: a [Fact(Timeout = ...)] that ran out, or a broken fixture.
+  if (/^(Test execution timed out|Class fixture type|Collection fixture type|The following constructor parameters)/.test(message)) {
+    return true;
+  }
+  return /^[\w.+`]+ :(\s|$)/.test(message);
 }
 
 function runWithTimeout(
