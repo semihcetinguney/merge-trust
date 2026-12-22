@@ -4,12 +4,14 @@ import { Command, CommanderError, InvalidArgumentError, Option } from "commander
 import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
-import { newTestName, readTestFile, runNewTest } from "./new-test.js";
+import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
+import type { AIProvider } from "./provider.js";
 import { PROVIDERS, type ProviderName } from "./providers.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { testClaim, type TrySteps } from "./retry.js";
+import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
 import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, writeTest } from "./test-writer.js";
-import { couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
+import { applyReview, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
@@ -22,6 +24,8 @@ interface CheckOptions {
   testFile?: string[];
   provider: ProviderName;
   model?: string;
+  reviewer?: ProviderName;
+  reviewerModel?: string;
   retries: number;
   dryRun?: boolean;
 }
@@ -55,6 +59,13 @@ program
     new Option("--provider <name>", "company whose AI writes the test").choices(Object.keys(PROVIDERS)).default("anthropic"),
   )
   .option("--model <id>", `model that writes the test (default: ${defaultModels()})`)
+  .addOption(
+    // The same list as --provider, so every provider can also review.
+    new Option("--reviewer <name>", "let a second AI call check a test that looks like proof (default: no review)").choices(
+      Object.keys(PROVIDERS),
+    ),
+  )
+  .option("--reviewer-model <id>", "model that reviews the test (default: the default model of the reviewer)")
   .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
   .action(async (options: CheckOptions) => {
@@ -65,6 +76,10 @@ program
     if (!apiKey && !options.dryRun && !options.testFile) {
       throw new Error(`${providerInfo.apiKeyName} is not set. Set it, or use --dry-run or --test-file to run without the AI.`);
     }
+    if (options.reviewerModel && !options.reviewer) {
+      throw new Error("--reviewer-model needs --reviewer.");
+    }
+    const reviewer = options.reviewer && !options.dryRun ? createReviewer(options.reviewer, options.reviewerModel) : undefined;
     if (options.testFile && options.testFile.length > options.retries + 1) {
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
     }
@@ -102,6 +117,9 @@ program
       const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
       const checkoutDirs = [base.dir, head.dir];
 
+      const costs: (number | undefined)[] = [];
+      let lastRun: { test: NewTest; baseFailure: string } | undefined;
+
       const run: TrySteps["run"] = async (tryNumber, test) => {
         console.log();
         console.log("Running the new test on base...");
@@ -110,12 +128,32 @@ program
         const onHead = await runNewTest(head, context.testProject.path, test, tryNumber, options.timeout);
         console.log();
         console.log(formatNewTest(newTestName(test), onBase, onHead));
+        lastRun = { test, baseFailure: onBase.details };
         return { base: onBase, head: onHead };
       };
 
+      // Only a test that looks like proof is reviewed. Any other verdict stands without a review.
+      const review = async (verdict: Verdict): Promise<Verdict> => {
+        if (!reviewer || !lastRun || verdict.result !== "proven") return verdict;
+        console.log();
+        console.log(`Asking ${reviewer.model} to review the test...`);
+        const prompt = buildReviewPrompt(options.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs);
+        try {
+          const answer = await reviewTest(reviewer, prompt);
+          costs.push(answer.costUsd);
+          console.log();
+          console.log(formatReview(answer));
+          return applyReview(verdict, answer.value.provesClaim ? "approved" : "rejected");
+        } catch (error) {
+          console.log();
+          console.log(`Review failed: ${(error as Error).message}`);
+          return applyReview(verdict, "failed");
+        }
+      };
+
       if (testsFromFiles) {
-        console.log("Using --test-file. Nothing is sent to the AI.");
-        return testClaim(maxTries, {
+        console.log(`Using --test-file. ${reviewer ? "Only the review is sent to the AI." : "Nothing is sent to the AI."}`);
+        const verdict = await testClaim(maxTries, {
           run,
           write: async (tryNumber, failed) => {
             if (failed) {
@@ -128,19 +166,23 @@ program
             return testsFromFiles[tryNumber - 1];
           },
         });
+        return review(verdict);
       }
 
       const firstPrompt = buildPrompt(options.claim, context);
       if (options.dryRun || !apiKey) {
         console.log(`Dry run: nothing was sent. This would go to ${options.provider}, model ${model}:`);
         console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
+        if (options.reviewer) {
+          console.log();
+          console.log("The review is not shown, because it needs a finished test.");
+        }
         return undefined;
       }
 
       const provider = providerInfo.create(apiKey, model);
-      const costs: (number | undefined)[] = [];
       try {
-        return await testClaim(maxTries, {
+        const verdict = await testClaim(maxTries, {
           run,
           write: async (tryNumber, failed) => {
             console.log();
@@ -154,6 +196,7 @@ program
             return answer.value.test;
           },
         });
+        return await review(verdict);
       } finally {
         // Also shown when a later call fails, because the earlier ones were still paid for.
         if (costs.length > 1) {
@@ -171,6 +214,13 @@ program
       process.exitCode = EXIT_CODES[verdict.result];
     }
   });
+
+function createReviewer(name: ProviderName, model: string | undefined): AIProvider {
+  const { apiKeyName, defaultModel, create } = PROVIDERS[name];
+  const apiKey = process.env[apiKeyName];
+  if (!apiKey) throw new Error(`${apiKeyName} is not set. Set it, or leave out --reviewer.`);
+  return create(apiKey, model ?? defaultModel);
+}
 
 // Accepts any folder inside a repository and returns the repository's top folder.
 async function findRepoRoot(path: string): Promise<string> {

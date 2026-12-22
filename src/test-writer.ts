@@ -80,7 +80,7 @@ export function formatFeedback(failed: FailedTry, checkoutDirs: string[]): strin
 }
 
 // dotnet's output contains full paths, and those often contain the user's name.
-function hidePersonalDetails(text: string, checkoutDirs: string[]): string {
+export function hidePersonalDetails(text: string, checkoutDirs: string[]): string {
   // The name of a results file holds the user and the computer.
   text = text.replace(/^.*\.trx[ \t]*$/gm, "");
 
@@ -102,22 +102,28 @@ export function writeTest(provider: AIProvider, prompt: Prompt): Promise<AIAnswe
   return provider.ask({ ...prompt, schema: TestProposal });
 }
 
-export function formatProposal({ value, model, inputTokens, outputTokens, costUsd }: AIAnswer<TestProposal>): string {
+export function formatProposal(answer: AIAnswer<TestProposal>): string {
+  const { value } = answer;
   const lines = value.test
     ? [`Test written: ${value.test.className}.${value.test.testName}`, "", value.test.code.trimEnd(), "", `Why: ${value.explanation}`]
     : [`No test written: ${value.explanation}`];
-  lines.push("", `${model}: ${inputTokens} tokens in, ${outputTokens} tokens out, ${formatCost(costUsd)}`);
+  lines.push("", formatUsage(answer));
   return lines.join("\n");
+}
+
+// Which model answered, and what that cost.
+export function formatUsage({ model, inputTokens, outputTokens, costUsd }: AIAnswer<unknown>): string {
+  return `${model}: ${inputTokens} tokens in, ${outputTokens} tokens out, ${formatCost(costUsd)}`;
 }
 
 export function formatCost(costUsd: number | undefined): string {
   return costUsd === undefined ? "cost unknown" : `about $${costUsd.toFixed(4)}`;
 }
 
-function fileSection(label: string, file: SourceFile): string {
+export function fileSection(label: string, file: SourceFile): string {
   return section(`${label} ${file.path}`, file.text);
 }
 
-function section(title: string, text: string): string {
+export function section(title: string, text: string): string {
   return `===== ${title} =====\n${text.trimEnd()}`;
 }

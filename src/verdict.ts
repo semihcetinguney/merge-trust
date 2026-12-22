@@ -29,6 +29,21 @@ export function judge(base: SingleTestRun, head: SingleTestRun): Verdict {
   return { result: "not proven", reason: whyNotProven(base, head) };
 }
 
+// Changes a "proven" verdict after the review. A review that failed never counts as an approval.
+export function applyReview(proven: Verdict, review: "approved" | "rejected" | "failed"): Verdict {
+  switch (review) {
+    case "approved":
+      return { ...proven, reason: `${proven.reason} The reviewer agrees that it proves the claim.` };
+    case "rejected":
+      return {
+        result: "not proven",
+        reason: "The test fails on base and passes on head, but the reviewer says that it does not prove the claim.",
+      };
+    case "failed":
+      return couldNotTest("The test fails on base and passes on head, but the review failed.");
+  }
+}
+
 export function couldNotTest(reason: string): Verdict {
   return { result: "couldn't test", reason };
 }
