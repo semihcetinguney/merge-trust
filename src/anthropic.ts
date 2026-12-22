@@ -1,6 +1,15 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { calculateCost, parseJson, type AIAnswer, type AIProvider, type AIRequest, type Prices } from "./provider.js";
+import {
+  calculateCost,
+  parseJson,
+  UnusableAnswerError,
+  type AIAnswer,
+  type AIProvider,
+  type AIRequest,
+  type Prices,
+  type Usage,
+} from "./provider.js";
 
 export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6";
 
@@ -9,7 +18,7 @@ const MAX_OUTPUT_TOKENS = 16_000;
 
 // US dollars per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
 // on 2026-12-22. Used only to show the cost, so an unknown model still works.
-const PRICES: Prices = {
+export const ANTHROPIC_PRICES: Prices = {
   "claude-opus-5-6": { input: 4, output: 20 },
   "claude-opus-5-5": { input: 4, output: 20 },
   "claude-sonnet-5-6": { input: 2, output: 10 },
@@ -40,11 +49,16 @@ export class AnthropicProvider implements AIProvider {
     }
 
     const { input_tokens: inputTokens, output_tokens: outputTokens } = response.usage;
-    const spent = `The call still used ${inputTokens} tokens in and ${outputTokens} tokens out.`;
+    const usage: Usage = {
+      model: response.model,
+      inputTokens,
+      outputTokens,
+      costUsd: calculateCost(ANTHROPIC_PRICES, this.model, inputTokens, outputTokens),
+    };
 
     // Any other reason means the answer is cut off, refused or does not fit the schema.
     if (response.stop_reason !== "end_turn") {
-      throw new Error(`${this.model} gave no usable answer (${response.stop_reason}). ${spent}`);
+      throw new UnusableAnswerError(`${this.model} gave no usable answer (${response.stop_reason}).`, usage);
     }
 
     const text = response.content
@@ -53,16 +67,10 @@ export class AnthropicProvider implements AIProvider {
       .join("");
     const checked = request.schema.safeParse(parseJson(text));
     if (!checked.success) {
-      throw new Error(`${this.model} answered in the wrong structure. ${spent}\n${checked.error.message}`);
+      throw new UnusableAnswerError(`${this.model} answered in the wrong structure:\n${checked.error.message}`, usage);
     }
 
-    return {
-      value: checked.data,
-      model: response.model,
-      inputTokens,
-      outputTokens,
-      costUsd: calculateCost(PRICES, this.model, inputTokens, outputTokens),
-    };
+    return { value: checked.data, ...usage };
   }
 }
 

@@ -5,7 +5,8 @@
   "scripts": {
     "build": "tsc",
     "hello": "tsx --env-file=.env src/hello.ts",
-    "eval:check": "tsx src/evals/check-cases.ts"
+    "eval:check": "tsx src/evals/check-cases.ts",
+    "eval": "tsx --env-file=.env src/evals/run-evals.ts"
   },
   "repository": {
     "type": "git",
