@@ -2,58 +2,90 @@ import { spawn, spawnSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export interface TestResult {
+interface TestResult {
   name: string;
   outcome: string; // as written in the TRX report, such as Passed, Failed or NotExecuted
 }
 
+// The result of building and testing one version of the code.
 export interface TestRun {
+  built: boolean; // false when `dotnet build` failed; no tests ran, so the counts are 0
   passed: number;
   failed: number;
   skipped: number;
-  tests: TestResult[];
-  seconds: number;
+  failedTests: string[];
+  seconds: number; // build and tests together
+  buildOutput: string; // the last lines of the build output when it failed, otherwise empty
 }
 
 // How many lines of dotnet's output to show when something goes wrong.
 const TAIL_LINES = 30;
 
-// Runs `dotnet test` in `dir` and reads the TRX reports it writes to `resultsDir`.
-// Failing tests are a normal result. Only a timeout, or a run with no report
-// (for example because the code does not build), counts as an error.
+// Build servers would keep running in the temporary folder and lock it,
+// so the cleanup could not delete it.
+const COMMON_ARGS = ["--nologo", "--disable-build-servers"];
+
+// Builds the code in `dir`, runs its tests, and reads the TRX reports written to `resultsDir`.
+// A failed build and failing tests are normal results. Only a timeout, or a run
+// that builds but reports no tests, counts as an error.
 export async function runDotnetTests(dir: string, resultsDir: string, timeoutSeconds: number): Promise<TestRun> {
   const started = Date.now();
-  const { timedOut, output } = await runWithTimeout(
-    "dotnet",
-    [
-      "test",
-      "--nologo",
-      // Build servers would keep running in the temporary folder and lock it,
-      // so the cleanup could not delete it.
-      "--disable-build-servers",
-      // No LogFileName: with several test projects, each one writes its own report.
-      "--logger",
-      "trx",
-      "--results-directory",
-      resultsDir,
-    ],
-    dir,
-    timeoutSeconds * 1000,
-  );
-  const seconds = (Date.now() - started) / 1000;
+  const elapsed = () => (Date.now() - started) / 1000;
 
-  if (timedOut) {
-    throw new Error(`dotnet test took longer than ${timeoutSeconds} seconds and was stopped.\n${tail(output)}`);
+  // Runs one dotnet command with whatever is left of the time limit.
+  const dotnet = async (args: string[]) => {
+    const remainingMs = Math.max(1, (timeoutSeconds - elapsed()) * 1000);
+    const result = await runWithTimeout("dotnet", args, dir, remainingMs);
+    if (result.timedOut) {
+      throw new Error(
+        `Build and tests took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
+      );
+    }
+    return result;
+  };
+
+  // A separate build, because its exit code says for certain whether the code builds.
+  // `dotnet test` alone gives the same exit code for a failed build and a failed test.
+  const build = await dotnet(["build", ...COMMON_ARGS]);
+  if (build.exitCode !== 0) {
+    return {
+      built: false,
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      failedTests: [],
+      seconds: elapsed(),
+      buildOutput: tail(build.output),
+    };
   }
+
+  const test = await dotnet([
+    "test",
+    "--no-build",
+    ...COMMON_ARGS,
+    // No LogFileName: with several test projects, each one writes its own report.
+    "--logger",
+    "trx",
+    "--results-directory",
+    resultsDir,
+  ]);
 
   const tests = await readTrxReports(resultsDir);
   if (tests.length === 0) {
-    throw new Error(`dotnet test produced no test results. Does the code build?\n${tail(output)}`);
+    throw new Error(`The code builds, but dotnet test produced no test results.\n${tail(test.output)}`);
   }
 
   const passed = tests.filter((t) => t.outcome === "Passed").length;
-  const failed = tests.filter((t) => isFailure(t.outcome)).length;
-  return { passed, failed, skipped: tests.length - passed - failed, tests, seconds };
+  const failedTests = tests.filter((t) => isFailure(t.outcome)).map((t) => t.name);
+  return {
+    built: true,
+    passed,
+    failed: failedTests.length,
+    skipped: tests.length - passed - failedTests.length,
+    failedTests,
+    seconds: elapsed(),
+    buildOutput: "",
+  };
 }
 
 function isFailure(outcome: string): boolean {
@@ -65,7 +97,7 @@ function runWithTimeout(
   args: string[],
   cwd: string,
   timeoutMs: number,
-): Promise<{ timedOut: boolean; output: string }> {
+): Promise<{ timedOut: boolean; exitCode: number | null; output: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
@@ -88,9 +120,9 @@ function runWithTimeout(
       clearTimeout(timer);
       reject(new Error(`Could not start ${command}: ${error.message}. Is the .NET SDK installed?`));
     });
-    child.on("close", () => {
+    child.on("close", (exitCode) => {
       clearTimeout(timer);
-      resolve({ timedOut, output });
+      resolve({ timedOut, exitCode, output });
     });
   });
 }
