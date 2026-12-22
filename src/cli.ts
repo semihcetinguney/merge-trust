@@ -5,10 +5,11 @@ import { AnthropicProvider, DEFAULT_MODEL } from "./anthropic.js";
 import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
-import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
+import { newTestName, readTestFile, runNewTest } from "./new-test.js";
 import { formatNewTest, formatReport } from "./report.js";
-import { buildPrompt, formatProposal, writeTest } from "./test-writer.js";
-import { couldNotTest, EXIT_CODES, formatVerdict, judge, type Verdict } from "./verdict.js";
+import { testClaim, type TrySteps } from "./retry.js";
+import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, writeTest } from "./test-writer.js";
+import { couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
@@ -18,10 +19,14 @@ interface CheckOptions {
   claim: string;
   timeout: number;
   testProject?: string;
-  testFile?: string;
+  testFile?: string[];
   model: string;
+  retries: number;
   dryRun?: boolean;
 }
+
+// Every retry is another paid call.
+const MAX_RETRIES = 3;
 
 const program = new Command();
 
@@ -40,8 +45,13 @@ program
   .requiredOption("--claim <text>", "what the change is supposed to do")
   .option("--timeout <seconds>", "time limit for building and testing each version", parseSeconds, 600)
   .option("--test-project <path>", "test project for the new test, when there is more than one")
-  .addOption(new Option("--test-file <path>", "use the test in this .cs file instead of asking the AI").conflicts("dryRun"))
+  .addOption(
+    new Option("--test-file <path>", "use the test in this .cs file instead of asking the AI; repeat it to give a test for each retry")
+      .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
+      .conflicts("dryRun"),
+  )
   .option("--model <id>", "Claude model that writes the test", DEFAULT_MODEL)
+  .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
   .action(async (options: CheckOptions) => {
     // Checked first, so a missing key is not noticed only after the builds.
@@ -49,7 +59,10 @@ program
     if (!apiKey && !options.dryRun && !options.testFile) {
       throw new Error("ANTHROPIC_API_KEY is not set. Set it, or use --dry-run or --test-file to run without the AI.");
     }
-    const testFromFile = options.testFile ? await readTestFile(resolve(options.testFile)) : undefined;
+    if (options.testFile && options.testFile.length > options.retries + 1) {
+      throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
+    }
+    const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map((path) => readTestFile(resolve(path)))));
 
     const repo = await findRepoRoot(options.repo);
     console.log(`Repo:  ${repo}`);
@@ -80,35 +93,68 @@ program
 
       const { context } = collected;
       console.log(`Test project: ${context.testProject.path}`);
-      let test: NewTest | null;
-      if (testFromFile) {
-        console.log(`Using the test in ${options.testFile}. Nothing is sent to the AI.`);
-        test = testFromFile;
-      } else {
-        const prompt = buildPrompt(options.claim, context);
-        if (options.dryRun || !apiKey) {
-          console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
-          console.log(`\n${prompt.instructions}\n\n${prompt.input}`);
-          return undefined;
-        }
+      const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
+      const checkoutDirs = [base.dir, head.dir];
 
-        console.log(`Asking ${options.model} to write a test...`);
-        const answer = await writeTest(new AnthropicProvider(apiKey, options.model), prompt);
+      const run: TrySteps["run"] = async (tryNumber, test) => {
         console.log();
-        console.log(formatProposal(answer));
-        test = answer.value.test;
-      }
-      if (!test) return couldNotTest("The AI wrote no test.");
-      const testName = newTestName(test);
+        console.log("Running the new test on base...");
+        const onBase = await runNewTest(base, context.testProject.path, test, tryNumber, options.timeout);
+        console.log("Running the new test on head...");
+        const onHead = await runNewTest(head, context.testProject.path, test, tryNumber, options.timeout);
+        console.log();
+        console.log(formatNewTest(newTestName(test), onBase, onHead));
+        return { base: onBase, head: onHead };
+      };
 
-      console.log();
-      console.log("Running the new test on base...");
-      const newOnBase = await runNewTest(base, context.testProject.path, test, options.timeout);
-      console.log("Running the new test on head...");
-      const newOnHead = await runNewTest(head, context.testProject.path, test, options.timeout);
-      console.log();
-      console.log(formatNewTest(testName, newOnBase, newOnHead));
-      return judge(newOnBase, newOnHead);
+      if (testsFromFiles) {
+        console.log("Using --test-file. Nothing is sent to the AI.");
+        return testClaim(maxTries, {
+          run,
+          write: async (tryNumber, failed) => {
+            if (failed) {
+              console.log();
+              console.log(`${failed.problem} The AI would get this feedback:`);
+              console.log(`\n${formatFeedback(failed, checkoutDirs)}`);
+            }
+            console.log();
+            console.log(`Try ${tryNumber} of ${maxTries}: ${options.testFile![tryNumber - 1]}`);
+            return testsFromFiles[tryNumber - 1];
+          },
+        });
+      }
+
+      const firstPrompt = buildPrompt(options.claim, context);
+      if (options.dryRun || !apiKey) {
+        console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
+        console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
+        return undefined;
+      }
+
+      const provider = new AnthropicProvider(apiKey, options.model);
+      const costs: (number | undefined)[] = [];
+      try {
+        return await testClaim(maxTries, {
+          run,
+          write: async (tryNumber, failed) => {
+            console.log();
+            if (failed) console.log(failed.problem);
+            console.log(`Try ${tryNumber} of ${maxTries}: asking ${options.model} to write a test...`);
+            const prompt = failed ? buildRetryPrompt(firstPrompt, failed, checkoutDirs) : firstPrompt;
+            const answer = await writeTest(provider, prompt);
+            costs.push(answer.costUsd);
+            console.log();
+            console.log(formatProposal(answer));
+            return answer.value.test;
+          },
+        });
+      } finally {
+        // Also shown when a later call fails, because the earlier ones were still paid for.
+        if (costs.length > 1) {
+          console.log();
+          console.log(`Total for ${costs.length} answers: ${formatCost(sum(costs))}`);
+        }
+      }
     });
 
     console.log();
@@ -148,12 +194,25 @@ function label(checkout: Checkout): string {
   return `${checkout.name[0].toUpperCase()}${checkout.name.slice(1)}:`.padEnd(6);
 }
 
+// Undefined when one of the costs is not known.
+function sum(costs: (number | undefined)[]): number | undefined {
+  return costs.reduce((total, cost) => (total === undefined || cost === undefined ? undefined : total + cost), 0);
+}
+
 function parseSeconds(value: string): number {
   const seconds = Number(value);
   if (!Number.isFinite(seconds) || seconds <= 0) {
     throw new InvalidArgumentError("must be a number of seconds above 0.");
   }
   return seconds;
+}
+
+function parseRetries(value: string): number {
+  const retries = Number(value);
+  if (value.trim() === "" || !Number.isInteger(retries) || retries < 0 || retries > MAX_RETRIES) {
+    throw new InvalidArgumentError(`must be a whole number from 0 to ${MAX_RETRIES}.`);
+  }
+  return retries;
 }
 
 try {
