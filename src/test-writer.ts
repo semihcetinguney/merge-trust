@@ -31,7 +31,8 @@ The same test file is added to two versions of the repository. Base is the code 
 Rules for the test:
 - Test the behaviour that the claim describes. Work out the expected value from the claim, not from what head happens to return. If the change does not do what the claim says, the test should fail on head too.
 - The file must compile on both versions. Use only types and members that exist in both, with the same signatures. A test that does not compile on base proves nothing.
-- On base, the test must fail at an assertion, not because of an unrelated exception.
+- On base, the test must fail at an assertion, not because of an exception. An exception that ends the test counts as a crash and proves nothing.
+- If the claim is that something no longer throws, catch the exception with Record.Exception or Record.ExceptionAsync and assert that it is null.
 - Write exactly one test method, with [Fact], in one new class.
 - Use only packages and projects that the test project already references.
 - Give the same result on every run: no network, files, clock, random values or waiting.

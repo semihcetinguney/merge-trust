@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { join, resolve } from "node:path";
-import { Command, InvalidArgumentError, Option } from "commander";
+import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { AnthropicProvider, DEFAULT_MODEL } from "./anthropic.js";
 import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
@@ -8,6 +8,7 @@ import { git } from "./git.js";
 import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { buildPrompt, formatProposal, writeTest } from "./test-writer.js";
+import { couldNotTest, EXIT_CODES, formatVerdict, judge, type Verdict } from "./verdict.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
@@ -26,7 +27,9 @@ const program = new Command();
 
 program
   .name("mergetrust")
-  .description("Proves a claimed fix with a test that fails on the old code and passes on the new code.");
+  .description("Proves a claimed fix with a test that fails on the old code and passes on the new code.")
+  // Throw instead of exiting, so that a wrong option gets our own exit code at the bottom of this file.
+  .exitOverride();
 
 program
   .command("check")
@@ -51,7 +54,8 @@ program
     const repo = await findRepoRoot(options.repo);
     console.log(`Repo:  ${repo}`);
 
-    await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
+    // A dry run has no verdict.
+    const verdict = await withWorktrees<Verdict | undefined>(repo, { base: options.base, head: options.head }, async (base, head) => {
       await describe(base);
       await describe(head);
 
@@ -68,12 +72,10 @@ program
 
       // A new test needs both versions to build, so an AI call would be wasted money.
       if (!baseRun.built || !headRun.built) {
-        console.log("No test written: base and head must both build first.");
-        return;
+        return couldNotTest("Base and head must both build first.");
       }
       if ("reason" in collected) {
-        console.log(`No test written: ${collected.reason}`);
-        return;
+        return couldNotTest(`No test was written: ${collected.reason}`);
       }
 
       const { context } = collected;
@@ -87,7 +89,7 @@ program
         if (options.dryRun || !apiKey) {
           console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
           console.log(`\n${prompt.instructions}\n\n${prompt.input}`);
-          return;
+          return undefined;
         }
 
         console.log(`Asking ${options.model} to write a test...`);
@@ -96,7 +98,7 @@ program
         console.log(formatProposal(answer));
         test = answer.value.test;
       }
-      if (!test) return;
+      if (!test) return couldNotTest("The AI wrote no test.");
       const testName = newTestName(test);
 
       console.log();
@@ -106,10 +108,16 @@ program
       const newOnHead = await runNewTest(head, context.testProject.path, test, options.timeout);
       console.log();
       console.log(formatNewTest(testName, newOnBase, newOnHead));
+      return judge(newOnBase, newOnHead);
     });
 
     console.log();
     console.log("Temporary folders removed.");
+    if (verdict) {
+      console.log();
+      console.log(formatVerdict(verdict));
+      process.exitCode = EXIT_CODES[verdict.result];
+    }
   });
 
 // Accepts any folder inside a repository and returns the repository's top folder.
@@ -151,6 +159,11 @@ function parseSeconds(value: string): number {
 try {
   await program.parseAsync();
 } catch (error) {
-  console.error(`Error: ${(error as Error).message}`);
-  process.exitCode = 1;
+  if (error instanceof CommanderError) {
+    // Commander has already printed the message. Its exit code is 0 for --help.
+    process.exitCode = error.exitCode === 0 ? 0 : EXIT_CODES["couldn't test"];
+  } else {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = EXIT_CODES["couldn't test"];
+  }
 }

@@ -34,32 +34,25 @@ export function formatNewTest(testName: string, base: SingleTestRun, head: Singl
     "",
     row("", "Base", "Head", width),
     row("Result", base.result, head.result, width),
-    "",
-    `Meaning: ${meaning(base, head)}`,
   ];
 
   for (const [name, run] of [["Base", base], ["Head", head]] as const) {
     if (run.result === "passed") continue;
-    const title =
-      run.result === "failed" ? `${name} failure:` : `${name} ${run.result}. Last lines of the dotnet output:`;
-    lines.push("", title, ...run.details.split(/\r?\n/).map((line) => `  ${line}`));
+    lines.push("", title(name, run), ...run.details.split(/\r?\n/).map((line) => `  ${line}`));
   }
   return lines.join("\n");
 }
 
-// Says in one sentence what the two results of the new test mean together.
-function meaning(base: SingleTestRun, head: SingleTestRun): string {
-  if (base.result === "did not build") return "No proof. The test does not compile on base.";
-  if (head.result === "did not build") return "No proof. The test does not compile on head.";
-  if (base.result === "did not run" || head.result === "did not run") {
-    return "No proof. The test did not run on both versions.";
+function title(name: string, run: SingleTestRun): string {
+  switch (run.result) {
+    case "failed":
+      return `${name} failure:`;
+    case "crashed":
+    case "timed out":
+      return `${name} ${run.result}:`;
+    default:
+      return `${name} ${run.result}. Last lines of the dotnet output:`;
   }
-  if (base.result === "failed" && head.result === "passed") {
-    return "The test supports the claim. It fails on base and passes on head.";
-  }
-  if (base.result === "failed") return "No proof. The test fails on head too.";
-  if (head.result === "passed") return "No proof. The test passes on both, so it does not show the change.";
-  return "No proof. The test passes on base and fails on head, the opposite of what a fix does.";
 }
 
 function failedTests(base: TestRun, head: TestRun): string[] {
