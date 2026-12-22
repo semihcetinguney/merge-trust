@@ -21,3 +21,21 @@ export interface AIProvider {
   readonly model: string;
   ask<T>(request: AIRequest<T>): Promise<AIAnswer<T>>;
 }
+
+// US dollars per million tokens, for each model.
+export type Prices = Record<string, { input: number; output: number }>;
+
+// Returns undefined when the model's price is not known.
+export function calculateCost(prices: Prices, model: string, inputTokens: number, outputTokens: number): number | undefined {
+  const price = prices[model];
+  return price && (inputTokens * price.input + outputTokens * price.output) / 1_000_000;
+}
+
+// Returns undefined for invalid JSON, which the schema check then rejects.
+export function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
