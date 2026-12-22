@@ -57,16 +57,16 @@ const program = new Command()
   .description("Runs the eval cases with an AI that writes the tests. This costs money.")
   .argument("[cases...]", "names of the cases to run (default: all)")
   .addOption(new Option("--provider <name>", "company whose AI writes the tests").choices(Object.keys(PROVIDERS)).default("anthropic"))
-  .option("--model <id>", "model that writes the tests (default: the default model of the provider)")
+  .option("--model <id>", "model that writes the tests (default: the default writer model of the provider)")
   .addOption(new Option("--reviewer <name>", "also let a second AI call check tests that look like proof").choices(Object.keys(PROVIDERS)))
-  .option("--reviewer-model <id>", "model that reviews the tests (default: the default model of the reviewer)")
+  .option("--reviewer-model <id>", "model that reviews the tests (default: the default reviewer model of the provider)")
   .option("--max-cost <dollars>", "start no new case once this much is spent", parseDollars, 1)
   .action(runEvals);
 
 async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   if (options.reviewerModel && !options.reviewer) throw new Error("--reviewer-model needs --reviewer.");
-  const writer = chooseModel(options.provider, options.model);
-  const reviewer = options.reviewer && chooseModel(options.reviewer, options.reviewerModel);
+  const writer = chooseModel(options.provider, options.model ?? PROVIDERS[options.provider].defaultWriterModel);
+  const reviewer = options.reviewer && chooseModel(options.reviewer, options.reviewerModel ?? PROVIDERS[options.reviewer].defaultReviewerModel);
   const cases = await loadCases([...new Set(names)]);
 
   const run: EvalRun = {
@@ -127,9 +127,8 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
 }
 
 // Checked before anything runs: a key must be set, and the cost limit only works when the price is known.
-function chooseModel(provider: ProviderName, id: string | undefined): ModelChoice {
-  const { apiKeyName, defaultModel, prices } = PROVIDERS[provider];
-  const model = id ?? defaultModel;
+function chooseModel(provider: ProviderName, model: string): ModelChoice {
+  const { apiKeyName, prices } = PROVIDERS[provider];
   if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
   if (!Object.hasOwn(prices, model)) {
     throw new Error(`The price of "${model}" is not known, so the cost limit would not work. Choose from: ${Object.keys(prices).join(", ")}`);

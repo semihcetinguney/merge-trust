@@ -60,14 +60,14 @@ program
   .addOption(
     new Option("--provider <name>", "company whose AI writes the test").choices(Object.keys(PROVIDERS)).default("anthropic"),
   )
-  .option("--model <id>", `model that writes the test (default: ${defaultModels()})`)
+  .option("--model <id>", `model that writes the test (default: ${defaultModels("defaultWriterModel")})`)
   .addOption(
     // The same list as --provider, so every provider can also review.
     new Option("--reviewer <name>", "let a second AI call check a test that looks like proof (default: no review)").choices(
       Object.keys(PROVIDERS),
     ),
   )
-  .option("--reviewer-model <id>", "model that reviews the test (default: the default model of the reviewer)")
+  .option("--reviewer-model <id>", `model that reviews the test (default: ${defaultModels("defaultReviewerModel")})`)
   .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
   .addOption(
@@ -76,7 +76,7 @@ program
   .action(async (options: CheckOptions) => {
     // Checked first, so a missing key is not noticed only after the builds.
     const providerInfo = PROVIDERS[options.provider];
-    const model = options.model ?? providerInfo.defaultModel;
+    const model = options.model ?? providerInfo.defaultWriterModel;
     const apiKey = process.env[providerInfo.apiKeyName];
     if (!apiKey && !options.dryRun && !options.testFile) {
       throw new Error(`${providerInfo.apiKeyName} is not set. Set it, or use --dry-run or --test-file to run without the AI.`);
@@ -239,10 +239,10 @@ program
   });
 
 function createReviewer(name: ProviderName, model: string | undefined): AIProvider {
-  const { apiKeyName, defaultModel, create } = PROVIDERS[name];
+  const { apiKeyName, defaultReviewerModel, create } = PROVIDERS[name];
   const apiKey = process.env[apiKeyName];
   if (!apiKey) throw new Error(`${apiKeyName} is not set. Set it, or leave out --reviewer.`);
-  return create(apiKey, model ?? defaultModel);
+  return create(apiKey, model ?? defaultReviewerModel);
 }
 
 // Accepts any folder inside a repository and returns the repository's top folder.
@@ -274,9 +274,9 @@ function label(checkout: Checkout): string {
 }
 
 // Such as "model-a for anthropic, model-b for openai".
-function defaultModels(): string {
+function defaultModels(role: "defaultWriterModel" | "defaultReviewerModel"): string {
   return Object.entries(PROVIDERS)
-    .map(([name, { defaultModel }]) => `${defaultModel} for ${name}`)
+    .map(([name, info]) => `${info[role]} for ${name}`)
     .join(", ");
 }
 
