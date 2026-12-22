@@ -101,7 +101,8 @@ function runWithTimeout(
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
-      env: { ...process.env, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
+      // The code under test runs with these variables, so it must not get the API key.
+      env: { ...process.env, ANTHROPIC_API_KEY: undefined, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
       // On Linux and macOS, a separate process group lets us stop dotnet and everything it started.
       detached: process.platform !== "win32",
     });

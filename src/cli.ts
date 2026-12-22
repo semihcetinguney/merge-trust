@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { join, resolve } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
+import { AnthropicProvider, DEFAULT_MODEL } from "./anthropic.js";
+import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
 import { formatReport } from "./report.js";
+import { buildPrompt, formatProposal, writeTest } from "./test-writer.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
@@ -12,6 +15,9 @@ interface CheckOptions {
   head: string;
   claim: string;
   timeout: number;
+  testProject?: string;
+  model: string;
+  dryRun?: boolean;
 }
 
 const program = new Command();
@@ -28,16 +34,28 @@ program
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .requiredOption("--claim <text>", "what the change is supposed to do")
   .option("--timeout <seconds>", "time limit for building and testing each version", parseSeconds, 600)
+  .option("--test-project <path>", "test project for the new test, when there is more than one")
+  .option("--model <id>", "Claude model that writes the test", DEFAULT_MODEL)
+  .option("--dry-run", "show what would be sent to the AI, without sending it")
   .action(async (options: CheckOptions) => {
+    // Checked first, so a missing key is not noticed only after the builds.
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey && !options.dryRun) {
+      throw new Error("ANTHROPIC_API_KEY is not set. Set it, or use --dry-run to run without the AI.");
+    }
+
     const repo = await findRepoRoot(options.repo);
     console.log(`Repo:  ${repo}`);
 
-    const runs = await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
+    const result = await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
       await describe(base);
       await describe(head);
 
+      const collected = await collectContext(repo, base, head, options.testProject);
+
       // One after the other: two builds at once could get in each other's way.
       return {
+        collected,
         base: await runTests(base, options.timeout),
         head: await runTests(head, options.timeout),
       };
@@ -45,7 +63,32 @@ program
 
     console.log("Temporary folders removed.");
     console.log();
-    console.log(formatReport(options.claim, runs.base, runs.head));
+    console.log(formatReport(options.claim, result.base, result.head));
+    console.log();
+
+    // A new test needs both versions to build, so an AI call would be wasted money.
+    if (!result.base.built || !result.head.built) {
+      console.log("No test written: base and head must both build first.");
+      return;
+    }
+    if ("reason" in result.collected) {
+      console.log(`No test written: ${result.collected.reason}`);
+      return;
+    }
+
+    const { context } = result.collected;
+    console.log(`Test project: ${context.testProject.path}`);
+    const prompt = buildPrompt(options.claim, context);
+    if (options.dryRun || !apiKey) {
+      console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
+      console.log(`\n${prompt.instructions}\n\n${prompt.input}`);
+      return;
+    }
+
+    console.log(`Asking ${options.model} to write a test...`);
+    const answer = await writeTest(new AnthropicProvider(apiKey, options.model), prompt);
+    console.log();
+    console.log(formatProposal(answer));
   });
 
 // Accepts any folder inside a repository and returns the repository's top folder.
