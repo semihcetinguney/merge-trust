@@ -1,17 +1,11 @@
 // Checks the eval cases themselves, without any AI: does the hand-written test of each case
 // give the verdict that case.json expects? Run it with `npm run eval:check`,
 // or `npm run eval:check -- <case> ...` for some of the cases.
-import { rmSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Verdict } from "../verdict.js";
 import { createRepo, loadCases, type EvalCase } from "./cases.js";
+import { createTempRoot, forEachCase } from "./parallel.js";
 import { checkWithTestFile } from "./run-check.js";
-
-// Each case has its own repository, so cases can run at the same time.
-// Limited, because every one of them starts builds that use several processor cores.
-const CASES_AT_ONCE = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
 
 interface TestCheck {
   file: string;
@@ -55,30 +49,21 @@ async function checkCases(cases: EvalCase[], root: string): Promise<boolean> {
   let right = 0;
   let wrong = 0;
 
-  const waiting = [...cases];
-  const work = async () => {
-    for (let evalCase = waiting.shift(); evalCase; evalCase = waiting.shift()) {
-      for (const { file, status, text } of await checkCase(evalCase, root)) {
-        console.log(`${status.padEnd(7)}${evalCase.name.padEnd(width)}${file.padEnd(10)}${text}`);
-        if (status === "ok") right++;
-        if (status === "WRONG") wrong++;
-      }
+  await forEachCase(cases, async (evalCase) => {
+    for (const { file, status, text } of await checkCase(evalCase, root)) {
+      console.log(`${status.padEnd(7)}${evalCase.name.padEnd(width)}${file.padEnd(10)}${text}`);
+      if (status === "ok") right++;
+      if (status === "WRONG") wrong++;
     }
-  };
-  await Promise.all(Array.from({ length: CASES_AT_ONCE }, work));
+  });
 
   console.log();
   console.log(`${right} of ${right + wrong} tests gave the expected verdict.`);
   return wrong === 0;
 }
 
-const root = await mkdtemp(join(tmpdir(), "mergetrust-evals-"));
-// Runs at every normal end of the program, and after the Ctrl+C handler below.
-process.on("exit", () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-process.on("SIGINT", () => process.exit(130));
-
 try {
-  const allRight = await checkCases(await loadCases(process.argv.slice(2)), root);
+  const allRight = await checkCases(await loadCases(process.argv.slice(2)), await createTempRoot());
   process.exitCode = allRight ? 0 : 1;
 } catch (error) {
   console.error(`Error: ${(error as Error).message}`);

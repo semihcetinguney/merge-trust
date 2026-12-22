@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { join, resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
+import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
 import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
@@ -28,6 +29,7 @@ interface CheckOptions {
   reviewerModel?: string;
   retries: number;
   dryRun?: boolean;
+  json?: string;
 }
 
 // Every retry is another paid call.
@@ -68,6 +70,9 @@ program
   .option("--reviewer-model <id>", "model that reviews the test (default: the default model of the reviewer)")
   .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
+  .addOption(
+    new Option("--json <path>", "also save the verdict, the tests and the cost of every AI call in this file").conflicts("dryRun"),
+  )
   .action(async (options: CheckOptions) => {
     // Checked first, so a missing key is not noticed only after the builds.
     const providerInfo = PROVIDERS[options.provider];
@@ -85,11 +90,15 @@ program
     }
     const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map((path) => readTestFile(resolve(path)))));
 
+    const result: CheckResult = { claim: options.claim, tries: [], calls: [] };
+    // Also written before the check, so a wrong path is noticed before any money is spent.
+    if (options.json) await saveCheckResult(options.json, result);
+
     const repo = await findRepoRoot(options.repo);
     console.log(`Repo:  ${repo}`);
 
     // A dry run has no verdict.
-    const verdict = await withWorktrees<Verdict | undefined>(repo, { base: options.base, head: options.head }, async (base, head) => {
+    const check = withWorktrees<Verdict | undefined>(repo, { base: options.base, head: options.head }, async (base, head) => {
       await describe(base);
       await describe(head);
 
@@ -117,7 +126,6 @@ program
       const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
       const checkoutDirs = [base.dir, head.dir];
 
-      const costs: (number | undefined)[] = [];
       let lastRun: { test: NewTest; baseFailure: string } | undefined;
 
       const run: TrySteps["run"] = async (tryNumber, test) => {
@@ -129,6 +137,7 @@ program
         console.log();
         console.log(formatNewTest(newTestName(test), onBase, onHead));
         lastRun = { test, baseFailure: onBase.details };
+        Object.assign(result.tries.at(-1)!, { base: onBase.result, head: onHead.result });
         return { base: onBase, head: onHead };
       };
 
@@ -137,10 +146,11 @@ program
         if (!reviewer || !lastRun || verdict.result !== "proven") return verdict;
         console.log();
         console.log(`Asking ${reviewer.model} to review the test...`);
+        result.verdictBeforeReview = verdict;
         const prompt = buildReviewPrompt(options.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs);
         try {
-          const answer = await reviewTest(reviewer, prompt);
-          costs.push(answer.costUsd);
+          const answer = await recordCall(result.calls, "reviewer", reviewer.model, reviewTest(reviewer, prompt));
+          result.review = answer.value;
           console.log();
           console.log(formatReview(answer));
           return applyReview(verdict, answer.value.provesClaim ? "approved" : "rejected");
@@ -163,7 +173,9 @@ program
             }
             console.log();
             console.log(`Try ${tryNumber} of ${maxTries}: ${options.testFile![tryNumber - 1]}`);
-            return testsFromFiles[tryNumber - 1];
+            const test = testsFromFiles[tryNumber - 1];
+            result.tries.push({ test });
+            return test;
           },
         });
         return review(verdict);
@@ -189,8 +201,8 @@ program
             if (failed) console.log(failed.problem);
             console.log(`Try ${tryNumber} of ${maxTries}: asking ${model} to write a test...`);
             const prompt = failed ? buildRetryPrompt(firstPrompt, failed, checkoutDirs) : firstPrompt;
-            const answer = await writeTest(provider, prompt);
-            costs.push(answer.costUsd);
+            const answer = await recordCall(result.calls, "writer", model, writeTest(provider, prompt));
+            result.tries.push(answer.value);
             console.log();
             console.log(formatProposal(answer));
             return answer.value.test;
@@ -199,12 +211,23 @@ program
         return await review(verdict);
       } finally {
         // Also shown when a later call fails, because the earlier ones were still paid for.
-        if (costs.length > 1) {
+        if (result.calls.length > 1) {
           console.log();
-          console.log(`Total for ${costs.length} answers: ${formatCost(sum(costs))}`);
+          console.log(`Total for ${result.calls.length} AI calls: ${formatCost(totalCost(result.calls))}`);
         }
       }
     });
+
+    let verdict: Verdict | undefined;
+    try {
+      verdict = await check;
+      result.verdict = verdict;
+    } catch (error) {
+      result.error = (error as Error).message;
+      throw error;
+    } finally {
+      if (options.json) await saveCheckResult(options.json, result);
+    }
 
     console.log();
     console.log("Temporary folders removed.");
@@ -255,11 +278,6 @@ function defaultModels(): string {
   return Object.entries(PROVIDERS)
     .map(([name, { defaultModel }]) => `${defaultModel} for ${name}`)
     .join(", ");
-}
-
-// Undefined when one of the costs is not known.
-function sum(costs: (number | undefined)[]): number | undefined {
-  return costs.reduce((total, cost) => (total === undefined || cost === undefined ? undefined : total + cost), 0);
 }
 
 function parseSeconds(value: string): number {

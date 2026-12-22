@@ -1,0 +1,203 @@
+// Runs the eval cases with an AI that writes the tests, and saves the results in evals/results.
+// This costs money. Run it with `npm run eval`, or `npm run eval -- <case> ...` for some of the cases.
+import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Command, InvalidArgumentError, Option } from "commander";
+import { totalCost, type CheckResult } from "../check-result.js";
+import { git } from "../git.js";
+import { PROVIDERS, type ProviderName } from "../providers.js";
+import { formatCost, hidePersonalDetails } from "../test-writer.js";
+import { createRepo, loadCases, type EvalCase } from "./cases.js";
+import { CASES_AT_ONCE, createTempRoot, forEachCase } from "./parallel.js";
+import { checkWithAI } from "./run-check.js";
+import { formatScore, score, type Score } from "./score.js";
+
+const ROOT_DIR = fileURLToPath(new URL("../../", import.meta.url));
+const RESULTS_DIR = join(ROOT_DIR, "evals", "results");
+
+interface EvalOptions {
+  provider: ProviderName;
+  model?: string;
+  reviewer?: ProviderName;
+  reviewerModel?: string;
+  maxCost: number;
+}
+
+interface ModelChoice {
+  provider: ProviderName;
+  model: string;
+}
+
+interface CaseResult extends CheckResult {
+  name: string;
+  expected: EvalCase["expected"];
+  costUsd: number;
+}
+
+// The content of a results file.
+interface EvalRun {
+  startedAt: string;
+  finishedAt?: string; // missing when the run was interrupted
+  mergeTrustCommit: string;
+  uncommittedChanges: boolean; // true when the commit alone does not tell which code ran
+  writer: ModelChoice;
+  reviewer?: ModelChoice;
+  maxCostUsd: number;
+  costUsd: number;
+  score: Score;
+  scoreBeforeReview?: Score; // only with a reviewer: the same tests, judged without it
+  notRun: string[]; // cases that were not started, because the cost limit was reached
+  cases: CaseResult[];
+}
+
+const program = new Command()
+  .name("npm run eval --")
+  .description("Runs the eval cases with an AI that writes the tests. This costs money.")
+  .argument("[cases...]", "names of the cases to run (default: all)")
+  .addOption(new Option("--provider <name>", "company whose AI writes the tests").choices(Object.keys(PROVIDERS)).default("anthropic"))
+  .option("--model <id>", "model that writes the tests (default: the default model of the provider)")
+  .addOption(new Option("--reviewer <name>", "also let a second AI call check tests that look like proof").choices(Object.keys(PROVIDERS)))
+  .option("--reviewer-model <id>", "model that reviews the tests (default: the default model of the reviewer)")
+  .option("--max-cost <dollars>", "start no new case once this much is spent", parseDollars, 1)
+  .action(runEvals);
+
+async function runEvals(names: string[], options: EvalOptions): Promise<void> {
+  if (options.reviewerModel && !options.reviewer) throw new Error("--reviewer-model needs --reviewer.");
+  const writer = chooseModel(options.provider, options.model);
+  const reviewer = options.reviewer && chooseModel(options.reviewer, options.reviewerModel);
+  const cases = await loadCases([...new Set(names)]);
+
+  const run: EvalRun = {
+    startedAt: new Date().toISOString(),
+    mergeTrustCommit: await git(ROOT_DIR, ["rev-parse", "HEAD"]),
+    // Earlier results do not change how MergeTrust works.
+    uncommittedChanges: (await git(ROOT_DIR, ["status", "--porcelain", "--", ".", ":(exclude)evals/results"])) !== "",
+    writer,
+    reviewer,
+    maxCostUsd: options.maxCost,
+    costUsd: 0,
+    score: score([]),
+    notRun: [],
+    cases: [],
+  };
+  await mkdir(RESULTS_DIR, { recursive: true });
+  // Such as 2026-12-22T15-53-13_model-a.json. Windows does not allow colons in a file name.
+  const file = join(RESULTS_DIR, `${run.startedAt.slice(0, 19).replaceAll(":", "-")}_${writer.model}.json`);
+  await writeFile(file, toJson(run), { flag: "wx" }); // noticed now, and not after the first paid case
+
+  console.log(`Writer:   ${writer.model}`);
+  console.log(`Reviewer: ${reviewer?.model ?? "none"}`);
+  console.log(`Cases:    ${cases.length}, up to ${CASES_AT_ONCE} at once`);
+  console.log(`Limit:    $${options.maxCost}. Cases that are already running then still finish, so a run can cost more.`);
+  console.log();
+
+  const root = await createTempRoot();
+  const width = Math.max(...cases.map((c) => c.name.length)) + 2;
+  // One after the other, because two cases can end at the same time.
+  let saving = Promise.resolve();
+
+  await forEachCase(cases, async (evalCase) => {
+    if (run.costUsd >= options.maxCost) {
+      run.notRun.push(evalCase.name);
+      return;
+    }
+    const result = await runCase(evalCase, root, writer, reviewer);
+    run.cases.push(result);
+    run.costUsd += result.costUsd;
+    updateScores(run);
+    console.log(formatCase(result, width));
+    await (saving = saving.then(() => writeFile(file, toJson(run))));
+  });
+
+  run.finishedAt = new Date().toISOString();
+  await writeFile(file, toJson(run));
+
+  const errors = run.cases.filter((c) => c.error).length;
+  console.log();
+  console.log(formatScore(run.score, run.scoreBeforeReview));
+  if (errors > 0) console.log(`${"Errors, not counted above:".padEnd(28)}${errors}`);
+  if (run.notRun.length > 0) console.log(`Not run, because the cost limit was reached: ${run.notRun.join(", ")}`);
+  console.log(`${"Cost:".padEnd(28)}${formatCost(run.costUsd)}`);
+  console.log();
+  console.log(`Saved in ${relative(process.cwd(), file)}`);
+  // Wrong verdicts are a result, not a failure of the run.
+  if (errors > 0 || run.notRun.length > 0) process.exitCode = 1;
+}
+
+// Checked before anything runs: a key must be set, and the cost limit only works when the price is known.
+function chooseModel(provider: ProviderName, id: string | undefined): ModelChoice {
+  const { apiKeyName, defaultModel, prices } = PROVIDERS[provider];
+  const model = id ?? defaultModel;
+  if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
+  if (!Object.hasOwn(prices, model)) {
+    throw new Error(`The price of "${model}" is not known, so the cost limit would not work. Choose from: ${Object.keys(prices).join(", ")}`);
+  }
+  return { provider, model };
+}
+
+async function runCase(
+  evalCase: EvalCase,
+  root: string,
+  writer: ModelChoice,
+  reviewer: ModelChoice | undefined,
+): Promise<CaseResult> {
+  const { name, claim, expected } = evalCase;
+  let result: CheckResult;
+  try {
+    const repo = join(root, name);
+    await createRepo(evalCase, repo);
+    const args = ["--provider", writer.provider, "--model", writer.model];
+    if (reviewer) args.push("--reviewer", reviewer.provider, "--reviewer-model", reviewer.model);
+    result = await checkWithAI(repo, claim, args, join(root, `${name}.json`));
+  } catch (error) {
+    // One broken case must not stop the others.
+    result = { claim, tries: [], calls: [], error: (error as Error).message };
+  }
+
+  // After a failed review the verdict is "couldn't test". Here that is an error, because the AI judged nothing.
+  const error = result.error ?? result.calls.find((call) => call.error)?.error;
+  // Results may be committed, so they must not hold the user's name.
+  const hide = (text: string) => hidePersonalDetails(text, [root, tmpdir()]);
+  return {
+    name,
+    expected,
+    costUsd: totalCost(result.calls) ?? 0,
+    ...result,
+    calls: result.calls.map((call) => (call.error ? { ...call, error: hide(call.error) } : call)),
+    ...(error && { error: hide(error) }),
+  };
+}
+
+function updateScores(run: EvalRun): void {
+  const judged = run.cases.flatMap(({ expected, verdict, verdictBeforeReview, error }) =>
+    verdict && !error ? [{ expected, final: verdict.result, before: (verdictBeforeReview ?? verdict).result }] : [],
+  );
+  run.score = score(judged.map((c) => ({ expected: c.expected, actual: c.final })));
+  if (run.reviewer) run.scoreBeforeReview = score(judged.map((c) => ({ expected: c.expected, actual: c.before })));
+}
+
+function formatCase({ name, expected, verdict, error, costUsd }: CaseResult, width: number): string {
+  const start = (status: string) => `${status.padEnd(7)}${name.padEnd(width)}$${costUsd.toFixed(4)}  `;
+  if (error || !verdict) return `${start("error")}${error}`;
+  const { result, reason } = verdict;
+  return result === expected ? `${start("ok")}${result}. ${reason}` : `${start("WRONG")}${result}. ${reason} Expected: ${expected}.`;
+}
+
+function toJson(run: EvalRun): string {
+  return `${JSON.stringify(run, null, 2)}\n`;
+}
+
+function parseDollars(value: string): number {
+  const dollars = Number(value);
+  if (!Number.isFinite(dollars) || dollars <= 0) throw new InvalidArgumentError("must be a number of dollars above 0.");
+  return dollars;
+}
+
+try {
+  await program.parseAsync();
+} catch (error) {
+  console.error(`Error: ${(error as Error).message}`);
+  process.exitCode = 1;
+}
