@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
+import { formatReport } from "./report.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
@@ -26,27 +27,25 @@ program
   .requiredOption("--base <ref>", "old code: a commit, branch or tag from before the change")
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .requiredOption("--claim <text>", "what the change is supposed to do")
-  .option("--timeout <seconds>", "time limit for each test run", parseSeconds, 600)
+  .option("--timeout <seconds>", "time limit for building and testing each version", parseSeconds, 600)
   .action(async (options: CheckOptions) => {
     const repo = await findRepoRoot(options.repo);
     console.log(`Repo:  ${repo}`);
-    console.log(`Claim: ${options.claim}`);
 
-    await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
+    const runs = await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
       await describe(base);
       await describe(head);
 
       // One after the other: two builds at once could get in each other's way.
-      for (const checkout of [base, head]) {
-        console.log(`Running tests in ${checkout.name}...`);
-        // Next to the checkout, inside the temporary folder, so the cleanup removes it too.
-        const resultsDir = join(checkout.dir, "..", `${checkout.name}-results`);
-        const run = await runDotnetTests(checkout.dir, resultsDir, options.timeout);
-        console.log(`${label(checkout)} ${summary(run)}`);
-      }
+      return {
+        base: await runTests(base, options.timeout),
+        head: await runTests(head, options.timeout),
+      };
     });
 
     console.log("Temporary folders removed.");
+    console.log();
+    console.log(formatReport(options.claim, runs.base, runs.head));
   });
 
 // Accepts any folder inside a repository and returns the repository's top folder.
@@ -59,6 +58,13 @@ async function findRepoRoot(path: string): Promise<string> {
   }
 }
 
+async function runTests(checkout: Checkout, timeoutSeconds: number): Promise<TestRun> {
+  console.log(`Building and testing ${checkout.name}...`);
+  // Next to the checkout, inside the temporary folder, so the cleanup removes it too.
+  const resultsDir = join(checkout.dir, "..", `${checkout.name}-results`);
+  return runDotnetTests(checkout.dir, resultsDir, timeoutSeconds);
+}
+
 async function describe(checkout: Checkout): Promise<void> {
   const subject = await git(checkout.dir, ["log", "-1", "--format=%s"]);
   console.log(`${label(checkout)} ${checkout.ref} = ${checkout.sha.slice(0, 7)} ${subject}`);
@@ -68,11 +74,6 @@ async function describe(checkout: Checkout): Promise<void> {
 // "Base:" or "Head:", padded so the lines after it line up.
 function label(checkout: Checkout): string {
   return `${checkout.name[0].toUpperCase()}${checkout.name.slice(1)}:`.padEnd(6);
-}
-
-function summary(run: TestRun): string {
-  const skipped = run.skipped > 0 ? `, ${run.skipped} skipped` : "";
-  return `${run.passed} passed, ${run.failed} failed${skipped} (${run.seconds.toFixed(1)}s)`;
 }
 
 function parseSeconds(value: string): number {
