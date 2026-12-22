@@ -110,11 +110,20 @@ Then check a change:
 node --env-file=.env dist/cli.js check --repo ../my-shop --base main --head my-fix --claim "The discount is applied only once to the cart total" --reviewer anthropic
 ```
 
+To check a pull request on GitHub, give its link instead:
+
+```
+node --env-file=.env dist/cli.js check --pr https://github.com/owner/my-shop/pull/12 --reviewer anthropic
+```
+
+MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. This works for public repositories, needs no GitHub token, and posts nothing on GitHub.
+
 Useful options:
 
 | Option | What it does |
 | --- | --- |
-| `--dry-run` | Shows what would be sent to the AI, without sending it. |
+| `--pr <url>` | Checks a pull request, instead of `--repo`, `--base` and `--head`. |
+| `--dry-run` | Shows what would be sent to the AI, without sending it. The code is still built and its tests still run. |
 | `--test-file <path>` | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`. |
 | `--model <id>` | Chooses the model that writes the test. The default is `claude-sonnet-5-6`, or `gpt-6.2-sol` with `--provider openai`. |
 | `--reviewer <name>` | Adds the review: `anthropic` or `openai`. Off by default. |
@@ -123,7 +132,7 @@ Useful options:
 
 `node dist/cli.js check --help` lists all of them.
 
-**Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share.
+**Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
 
 ## Run the evals yourself
 

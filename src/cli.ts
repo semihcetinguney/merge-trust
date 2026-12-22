@@ -8,6 +8,7 @@ import { git } from "./git.js";
 import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
 import type { AIProvider } from "./provider.js";
 import { PROVIDERS, type ProviderName } from "./providers.js";
+import { readPullRequest, withPullRequest } from "./pull-request.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { testClaim, type TrySteps } from "./retry.js";
 import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
@@ -16,10 +17,11 @@ import { applyReview, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } fr
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
-  repo: string;
-  base: string;
+  pr?: string;
+  repo?: string;
+  base?: string;
   head: string;
-  claim: string;
+  claim?: string;
   timeout: number;
   testProject?: string;
   testFile?: string[];
@@ -46,10 +48,17 @@ program
 program
   .command("check")
   .description("Check whether a change does what it claims")
-  .requiredOption("--repo <path>", "folder of the Git repository to check")
-  .requiredOption("--base <ref>", "old code: a commit, branch or tag from before the change")
+  .addOption(
+    new Option("--pr <url>", "public GitHub pull request to check, instead of --repo, --base and --head").conflicts([
+      "repo",
+      "base",
+      "head",
+    ]),
+  )
+  .option("--repo <path>", "folder of the Git repository to check")
+  .option("--base <ref>", "old code: a commit, branch or tag from before the change")
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
-  .requiredOption("--claim <text>", "what the change is supposed to do")
+  .option("--claim <text>", "what the change is supposed to do (default with --pr: the title of the pull request)")
   .option("--timeout <seconds>", "time limit for building and testing each version", parseSeconds, 600)
   .option("--test-project <path>", "test project for the new test, when there is more than one")
   .addOption(
@@ -74,6 +83,13 @@ program
     new Option("--json <path>", "also save the verdict, the tests and the cost of every AI call in this file").conflicts("dryRun"),
   )
   .action(async (options: CheckOptions) => {
+    if (!options.pr) {
+      const missing = (["repo", "base", "claim"] as const).filter((name) => options[name] === undefined);
+      if (missing.length > 0) {
+        throw new Error(`Missing ${missing.map((name) => `--${name}`).join(", ")}. Give --repo, --base and --claim, or a link with --pr.`);
+      }
+    }
+
     // Checked first, so a missing key is not noticed only after the builds.
     const providerInfo = PROVIDERS[options.provider];
     const model = options.model ?? providerInfo.defaultWriterModel;
@@ -90,15 +106,16 @@ program
     }
     const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map((path) => readTestFile(resolve(path)))));
 
-    const result: CheckResult = { claim: options.claim, tries: [], calls: [] };
+    const pullRequest = options.pr ? await readPullRequest(options.pr) : undefined;
+    // Without --pr, a missing claim was already refused above.
+    const claim = options.claim ?? pullRequest!.title;
+
+    const result: CheckResult = { claim, tries: [], calls: [] };
     // Also written before the check, so a wrong path is noticed before any money is spent.
     if (options.json) await saveCheckResult(options.json, result);
 
-    const repo = await findRepoRoot(options.repo);
-    console.log(`Repo:  ${repo}`);
-
     // A dry run has no verdict.
-    const check = withWorktrees<Verdict | undefined>(repo, { base: options.base, head: options.head }, async (base, head) => {
+    const checkVersions = (repo: string, refs: { base: string; head: string }) => withWorktrees<Verdict | undefined>(repo, refs, async (base, head) => {
       await describe(base);
       await describe(head);
 
@@ -110,7 +127,7 @@ program
 
       // Printed before the AI call, so a failed call does not lose it.
       console.log();
-      console.log(formatReport(options.claim, baseRun, headRun));
+      console.log(formatReport(claim, baseRun, headRun));
       console.log();
 
       // A new test needs both versions to build, so an AI call would be wasted money.
@@ -147,7 +164,7 @@ program
         console.log();
         console.log(`Asking ${reviewer.model} to review the test...`);
         result.verdictBeforeReview = verdict;
-        const prompt = buildReviewPrompt(options.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs);
+        const prompt = buildReviewPrompt(claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs);
         try {
           const answer = await recordCall(result.calls, "reviewer", reviewer.model, reviewTest(reviewer, prompt));
           result.review = answer.value;
@@ -181,7 +198,7 @@ program
         return review(verdict);
       }
 
-      const firstPrompt = buildPrompt(options.claim, context);
+      const firstPrompt = buildPrompt(claim, context);
       if (options.dryRun || !apiKey) {
         console.log(`Dry run: nothing was sent. This would go to ${options.provider}, model ${model}:`);
         console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
@@ -220,7 +237,17 @@ program
 
     let verdict: Verdict | undefined;
     try {
-      verdict = await check;
+      if (pullRequest) {
+        console.log(`PR:    ${pullRequest.repository}#${pullRequest.number} by ${pullRequest.author}`);
+        console.log(`Claim: ${claim}${options.claim === undefined ? " (the title of the pull request)" : ""}`);
+        console.log("This runs the PR's code on your computer. Only check PRs you trust.");
+        console.log("Downloading the pull request...");
+        verdict = await withPullRequest(pullRequest, checkVersions);
+      } else {
+        const repo = await findRepoRoot(options.repo!);
+        console.log(`Repo:  ${repo}`);
+        verdict = await checkVersions(repo, { base: options.base!, head: options.head });
+      }
       result.verdict = verdict;
     } catch (error) {
       result.error = (error as Error).message;
