@@ -5,6 +5,7 @@ import { join } from "node:path";
 interface TestResult {
   name: string;
   outcome: string; // as written in the TRX report, such as Passed, Failed or NotExecuted
+  message: string; // why the test failed, otherwise empty
 }
 
 // The result of building and testing one version of the code.
@@ -18,6 +19,12 @@ export interface TestRun {
   buildOutput: string; // the last lines of the build output when it failed, otherwise empty
 }
 
+// The result of running one chosen test on one version of the code.
+export interface SingleTestRun {
+  result: "passed" | "failed" | "did not build" | "did not run";
+  details: string; // the failure message or the last lines of dotnet's output; empty when it passed
+}
+
 // How many lines of dotnet's output to show when something goes wrong.
 const TAIL_LINES = 30;
 
@@ -29,20 +36,7 @@ const COMMON_ARGS = ["--nologo", "--disable-build-servers"];
 // A failed build and failing tests are normal results. Only a timeout, or a run
 // that builds but reports no tests, counts as an error.
 export async function runDotnetTests(dir: string, resultsDir: string, timeoutSeconds: number): Promise<TestRun> {
-  const started = Date.now();
-  const elapsed = () => (Date.now() - started) / 1000;
-
-  // Runs one dotnet command with whatever is left of the time limit.
-  const dotnet = async (args: string[]) => {
-    const remainingMs = Math.max(1, (timeoutSeconds - elapsed()) * 1000);
-    const result = await runWithTimeout("dotnet", args, dir, remainingMs);
-    if (result.timedOut) {
-      throw new Error(
-        `Build and tests took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
-      );
-    }
-    return result;
-  };
+  const { dotnet, elapsed } = startTimeLimit(dir, timeoutSeconds);
 
   // A separate build, because its exit code says for certain whether the code builds.
   // `dotnet test` alone gives the same exit code for a failed build and a failed test.
@@ -63,11 +57,7 @@ export async function runDotnetTests(dir: string, resultsDir: string, timeoutSec
     "test",
     "--no-build",
     ...COMMON_ARGS,
-    // No LogFileName: with several test projects, each one writes its own report.
-    "--logger",
-    "trx",
-    "--results-directory",
-    resultsDir,
+    ...trxArgs(resultsDir),
   ]);
 
   const tests = await readTrxReports(resultsDir);
@@ -86,6 +76,67 @@ export async function runDotnetTests(dir: string, resultsDir: string, timeoutSec
     seconds: elapsed(),
     buildOutput: "",
   };
+}
+
+// Builds one test project in `dir` and runs only the test called `testName` (Class.Method).
+// `resultsDir` must be a new folder, so that no older report is read.
+export async function runSingleTest(
+  dir: string,
+  projectPath: string,
+  testName: string,
+  resultsDir: string,
+  timeoutSeconds: number,
+): Promise<SingleTestRun> {
+  const { dotnet } = startTimeLimit(dir, timeoutSeconds);
+
+  const build = await dotnet(["build", projectPath, ...COMMON_ARGS]);
+  if (build.exitCode !== 0) return { result: "did not build", details: tail(build.output) };
+
+  const test = await dotnet([
+    "test",
+    projectPath,
+    "--no-build",
+    ...COMMON_ARGS,
+    // ~ means "contains", because the full name starts with a namespace we do not know.
+    "--filter",
+    `FullyQualifiedName~${testName}`,
+    ...trxArgs(resultsDir),
+  ]);
+
+  // A project for several .NET versions reports the test once for each version.
+  const tests = await readTrxReports(resultsDir);
+  const failure = tests.find((t) => isFailure(t.outcome));
+  if (failure) return { result: "failed", details: failure.message || tail(test.output) };
+
+  // dotnet also exits with 0 when no test matches, so only the report proves that the test ran.
+  if (test.exitCode === 0 && tests.length > 0 && tests.every((t) => t.outcome === "Passed")) {
+    return { result: "passed", details: "" };
+  }
+  return { result: "did not run", details: tail(test.output) };
+}
+
+// Starts the clock and returns a function that runs dotnet commands in `dir`.
+// Each command gets whatever is left of the time limit.
+function startTimeLimit(dir: string, timeoutSeconds: number) {
+  const started = Date.now();
+  const elapsed = () => (Date.now() - started) / 1000;
+
+  const dotnet = async (args: string[]) => {
+    const remainingMs = Math.max(1, (timeoutSeconds - elapsed()) * 1000);
+    const result = await runWithTimeout("dotnet", args, dir, remainingMs);
+    if (result.timedOut) {
+      throw new Error(
+        `Build and tests took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
+      );
+    }
+    return result;
+  };
+  return { dotnet, elapsed };
+}
+
+// No LogFileName: with several test projects, each one writes its own report.
+function trxArgs(resultsDir: string): string[] {
+  return ["--logger", "trx", "--results-directory", resultsDir];
 }
 
 function isFailure(outcome: string): boolean {
@@ -144,6 +195,7 @@ function killTree(pid: number | undefined): void {
 
 // Reads every .trx file in the folder. A TRX report is XML with one
 // <UnitTestResult testName="..." outcome="..."> element per test.
+// A failed test has a <Message> inside that element.
 async function readTrxReports(resultsDir: string): Promise<TestResult[]> {
   let files: string[];
   try {
@@ -155,11 +207,15 @@ async function readTrxReports(resultsDir: string): Promise<TestResult[]> {
   const tests: TestResult[] = [];
   for (const file of files) {
     const xml = await readFile(join(resultsDir, file), "utf8");
-    for (const [element] of xml.matchAll(/<UnitTestResult\b[^>]*>/g)) {
+    // The content stops at the next UnitTestResult tag, because these elements can be nested.
+    for (const [, element, content] of xml.matchAll(
+      /(<UnitTestResult\b[^>]*>)([\s\S]*?)(?=<\/?UnitTestResult\b|$)/g,
+    )) {
       const name = attribute(element, "testName");
       const outcome = attribute(element, "outcome");
       if (name !== undefined && outcome !== undefined) {
-        tests.push({ name, outcome });
+        const message = content.match(/<Message>([\s\S]*?)<\/Message>/)?.[1] ?? "";
+        tests.push({ name, outcome, message: decodeXml(message).replaceAll("\r\n", "\n").trim() });
       }
     }
   }
@@ -177,6 +233,7 @@ function decodeXml(text: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16))) // such as &#xD;
     .replace(/&amp;/g, "&");
 }
 

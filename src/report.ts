@@ -1,4 +1,4 @@
-import type { TestRun } from "./dotnet.js";
+import type { SingleTestRun, TestRun } from "./dotnet.js";
 
 // Builds the text shown at the end of a check: the claim, and base next to head.
 export function formatReport(claim: string, base: TestRun, head: TestRun): string {
@@ -25,6 +25,21 @@ export function formatReport(claim: string, base: TestRun, head: TestRun): strin
   return lines.join("\n");
 }
 
+// Builds the text for the new test: its result on base next to head, and what went wrong.
+export function formatNewTest(testName: string, base: SingleTestRun, head: SingleTestRun): string {
+  // "did not build" is wider than the normal column.
+  const width = Math.max(10, base.result.length + 2);
+  const lines = [`New test: ${testName}`, "", row("", "Base", "Head", width), row("Result", base.result, head.result, width)];
+
+  for (const [name, run] of [["Base", base], ["Head", head]] as const) {
+    if (run.result === "passed") continue;
+    const title =
+      run.result === "failed" ? `${name} failure:` : `${name} ${run.result}. Last lines of the dotnet output:`;
+    lines.push("", title, ...run.details.split(/\r?\n/).map((line) => `  ${line}`));
+  }
+  return lines.join("\n");
+}
+
 function failedTests(base: TestRun, head: TestRun): string[] {
   if (base.failed === 0 && head.failed === 0) return ["Failed tests: none"];
 
@@ -37,8 +52,8 @@ function failedTests(base: TestRun, head: TestRun): string[] {
   return lines;
 }
 
-function row(label: string, base: string, head: string): string {
-  return `${label.padEnd(10)}${base.padEnd(10)}${head}`;
+function row(label: string, base: string, head: string, baseWidth = 10): string {
+  return `${label.padEnd(10)}${base.padEnd(baseWidth)}${head}`;
 }
 
 function yesNo(value: boolean): string {
