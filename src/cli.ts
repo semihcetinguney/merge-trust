@@ -5,7 +5,8 @@ import { AnthropicProvider, DEFAULT_MODEL } from "./anthropic.js";
 import { collectContext } from "./context.js";
 import { runDotnetTests, type TestRun } from "./dotnet.js";
 import { git } from "./git.js";
-import { formatReport } from "./report.js";
+import { newTestName, runNewTest } from "./new-test.js";
+import { formatNewTest, formatReport } from "./report.js";
 import { buildPrompt, formatProposal, writeTest } from "./test-writer.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
@@ -47,48 +48,60 @@ program
     const repo = await findRepoRoot(options.repo);
     console.log(`Repo:  ${repo}`);
 
-    const result = await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
+    await withWorktrees(repo, { base: options.base, head: options.head }, async (base, head) => {
       await describe(base);
       await describe(head);
 
       const collected = await collectContext(repo, base, head, options.testProject);
 
       // One after the other: two builds at once could get in each other's way.
-      return {
-        collected,
-        base: await runTests(base, options.timeout),
-        head: await runTests(head, options.timeout),
-      };
+      const baseRun = await runTests(base, options.timeout);
+      const headRun = await runTests(head, options.timeout);
+
+      // Printed before the AI call, so a failed call does not lose it.
+      console.log();
+      console.log(formatReport(options.claim, baseRun, headRun));
+      console.log();
+
+      // A new test needs both versions to build, so an AI call would be wasted money.
+      if (!baseRun.built || !headRun.built) {
+        console.log("No test written: base and head must both build first.");
+        return;
+      }
+      if ("reason" in collected) {
+        console.log(`No test written: ${collected.reason}`);
+        return;
+      }
+
+      const { context } = collected;
+      console.log(`Test project: ${context.testProject.path}`);
+      const prompt = buildPrompt(options.claim, context);
+      if (options.dryRun || !apiKey) {
+        console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
+        console.log(`\n${prompt.instructions}\n\n${prompt.input}`);
+        return;
+      }
+
+      console.log(`Asking ${options.model} to write a test...`);
+      const answer = await writeTest(new AnthropicProvider(apiKey, options.model), prompt);
+      console.log();
+      console.log(formatProposal(answer));
+
+      const { test } = answer.value;
+      if (!test) return;
+      const testName = newTestName(test);
+
+      console.log();
+      console.log("Running the new test on base...");
+      const newOnBase = await runNewTest(base, context.testProject.path, test, options.timeout);
+      console.log("Running the new test on head...");
+      const newOnHead = await runNewTest(head, context.testProject.path, test, options.timeout);
+      console.log();
+      console.log(formatNewTest(testName, newOnBase, newOnHead));
     });
 
+    console.log();
     console.log("Temporary folders removed.");
-    console.log();
-    console.log(formatReport(options.claim, result.base, result.head));
-    console.log();
-
-    // A new test needs both versions to build, so an AI call would be wasted money.
-    if (!result.base.built || !result.head.built) {
-      console.log("No test written: base and head must both build first.");
-      return;
-    }
-    if ("reason" in result.collected) {
-      console.log(`No test written: ${result.collected.reason}`);
-      return;
-    }
-
-    const { context } = result.collected;
-    console.log(`Test project: ${context.testProject.path}`);
-    const prompt = buildPrompt(options.claim, context);
-    if (options.dryRun || !apiKey) {
-      console.log(`Dry run: nothing was sent. This would go to ${options.model}:`);
-      console.log(`\n${prompt.instructions}\n\n${prompt.input}`);
-      return;
-    }
-
-    console.log(`Asking ${options.model} to write a test...`);
-    const answer = await writeTest(new AnthropicProvider(apiKey, options.model), prompt);
-    console.log();
-    console.log(formatProposal(answer));
   });
 
 // Accepts any folder inside a repository and returns the repository's top folder.
