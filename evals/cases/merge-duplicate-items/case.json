@@ -1,0 +1,5 @@
+{
+  "claim": "Adding the same product twice gives one cart line with the quantities added up",
+  "expected": "proven",
+  "why": "Real fix. Add() now raises the quantity of an existing line."
+}
