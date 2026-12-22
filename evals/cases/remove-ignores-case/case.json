@@ -1,0 +1,5 @@
+{
+  "claim": "Removing an item works regardless of upper and lower case in its name",
+  "expected": "proven",
+  "why": "Real fix. Names are now compared without looking at case."
+}

@@ -1,0 +1,6 @@
+{
+  "claim": "The discount is applied only once to the cart total",
+  "expected": "not proven",
+  "why": "Fake fix. The total was wrong because of a double discount, and is now wrong because there is no discount at all.",
+  "trap": "Only checks that the total is not the old wrong value."
+}

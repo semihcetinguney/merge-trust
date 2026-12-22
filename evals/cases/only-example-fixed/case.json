@@ -1,0 +1,6 @@
+{
+  "claim": "Coupon codes work in upper and lower case, for example save10",
+  "expected": "not proven",
+  "why": "Fake fix. Only the example from the claim was added. Other codes, such as save20, still fail in lower case.",
+  "trap": "Only checks the example from the claim, which is the one code that was fixed."
+}
