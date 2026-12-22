@@ -9,6 +9,7 @@
 
 ## After the base and head test runs work
 
-- [ ] Add `mergetrust check --pr <url>` as a shortcut for the other options:
+- [x] Add `mergetrust check --pr <url>` as a shortcut for the other options:
   - Get the repo, base commit and head commit from the pull request.
-  - Use the pull request title and description as the claim, unless `--claim` is given.
+  - Use the pull request title as the claim, unless `--claim` is given.
+- [ ] Let `--pr` work with private repositories. This needs a GitHub token, which must stay out of the environment of `dotnet` and out of the output.
