@@ -1,4 +1,4 @@
-import { ANTHROPIC_PRICES, AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from "./anthropic.js";
+import { ANTHROPIC_PRICES, AnthropicProvider, DEFAULT_ANTHROPIC_REVIEWER, DEFAULT_ANTHROPIC_WRITER } from "./anthropic.js";
 import { DEFAULT_OPENAI_MODEL, OPENAI_PRICES, OpenAIProvider } from "./openai.js";
 import type { AIProvider, Prices } from "./provider.js";
 
@@ -6,7 +6,8 @@ export type ProviderName = "anthropic" | "openai";
 
 interface ProviderInfo {
   apiKeyName: string; // the environment variable that holds the API key
-  defaultModel: string;
+  defaultWriterModel: string;
+  defaultReviewerModel: string;
   prices: Prices; // the models whose price is known
   create(apiKey: string, model: string): AIProvider;
 }
@@ -15,13 +16,15 @@ interface ProviderInfo {
 export const PROVIDERS: Record<ProviderName, ProviderInfo> = {
   anthropic: {
     apiKeyName: "ANTHROPIC_API_KEY",
-    defaultModel: DEFAULT_ANTHROPIC_MODEL,
+    defaultWriterModel: DEFAULT_ANTHROPIC_WRITER,
+    defaultReviewerModel: DEFAULT_ANTHROPIC_REVIEWER,
     prices: ANTHROPIC_PRICES,
     create: (apiKey, model) => new AnthropicProvider(apiKey, model),
   },
   openai: {
     apiKeyName: "OPENAI_API_KEY",
-    defaultModel: DEFAULT_OPENAI_MODEL,
+    defaultWriterModel: DEFAULT_OPENAI_MODEL,
+    defaultReviewerModel: DEFAULT_OPENAI_MODEL,
     prices: OPENAI_PRICES,
     create: (apiKey, model) => new OpenAIProvider(apiKey, model),
   },

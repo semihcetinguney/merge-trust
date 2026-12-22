@@ -38,7 +38,7 @@ const program = new Command()
   .addOption(
     new Option("--reviewer <name>", "let an AI review the tests that look like proof; this costs money").choices(Object.keys(PROVIDERS)),
   )
-  .option("--reviewer-model <id>", "model that reviews the tests (default: the default model of the reviewer)")
+  .option("--reviewer-model <id>", "model that reviews the tests (default: the default reviewer model of the provider)")
   .action(async (names: string[], options: CheckCasesOptions) => {
     const reviewer = chooseReviewer(options);
     const cases = await loadCases([...new Set(names)]);
@@ -51,9 +51,9 @@ function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesOptions
     if (reviewerModel) throw new Error("--reviewer-model needs --reviewer.");
     return undefined;
   }
-  const { apiKeyName, defaultModel } = PROVIDERS[provider];
+  const { apiKeyName, defaultReviewerModel } = PROVIDERS[provider];
   if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
-  return { provider, model: reviewerModel ?? defaultModel };
+  return { provider, model: reviewerModel ?? defaultReviewerModel };
 }
 
 // Runs the hand-written tests of one case.

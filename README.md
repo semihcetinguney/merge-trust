@@ -65,6 +65,14 @@ Run on 2026-12-22. The counts add up all 3 runs. Costs are the average for one r
 
 **The reviewer on its own.** In a separate run on the same day, Opus 5.6 judged 8 hand-written tests. It approved 0 of 3 weak tests and rejected 0 of 5 correct ones, for about $0.06. That command prints its result and saves no file.
 
+### Which models MergeTrust uses
+
+By default, Claude Sonnet 5.6 writes the test. If you turn on the review with `--reviewer anthropic`, Claude Opus 5.6 does it. I chose this pair because of the results above:
+
+- **Sonnet writes**, because it made no more mistakes than Opus here, and writing cost 44% less.
+- **Opus reviews**, because it is the only model I have measured as a reviewer.
+- **Haiku is not the default**, although it is by far the cheapest. Without a reviewer, it called a fake fix "proven" in 2 of its 3 runs. If you choose it with `--model claude-haiku-5-5`, turn on the review too.
+
 ### What these numbers do not show
 
 - There are only 12 cases. They are small, and I made them myself. Real pull requests are larger and messier.
@@ -108,8 +116,9 @@ Useful options:
 | --- | --- |
 | `--dry-run` | Shows what would be sent to the AI, without sending it. |
 | `--test-file <path>` | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`. |
-| `--model <id>` | Chooses the model that writes the test. The default is Claude Opus 5.6. |
+| `--model <id>` | Chooses the model that writes the test. The default is `claude-sonnet-5-6`, or `gpt-6.2-sol` with `--provider openai`. |
 | `--reviewer <name>` | Adds the review: `anthropic` or `openai`. Off by default. |
+| `--reviewer-model <id>` | Chooses the model that reviews. The default is `claude-opus-5-6`, or `gpt-6.2-sol` with `--reviewer openai`. |
 | `--json <path>` | Also saves the verdict, the tests and the cost in a file. |
 
 `node dist/cli.js check --help` lists all of them.

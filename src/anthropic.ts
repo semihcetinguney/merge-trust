@@ -11,7 +11,10 @@ import {
   type Usage,
 } from "./provider.js";
 
-export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6";
+// Sonnet wrote tests as good as Opus on the eval cases, for less money. See the results in README.md.
+export const DEFAULT_ANTHROPIC_WRITER = "claude-sonnet-5-6";
+// Only Opus has been measured as a reviewer.
+export const DEFAULT_ANTHROPIC_REVIEWER = "claude-opus-5-6";
 
 // The most one answer may use, including the model's thinking. This also limits the cost.
 const MAX_OUTPUT_TOKENS = 16_000;
