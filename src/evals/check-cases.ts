@@ -1,20 +1,63 @@
 // Checks the eval cases themselves, without any AI: does the hand-written test of each case
 // give the verdict that case.json expects? Run it with `npm run eval:check`,
 // or `npm run eval:check -- <case> ...` for some of the cases.
+// With `--reviewer <name>` it checks the reviewer instead: does it approve the correct tests
+// and reject the weak ones? That costs money.
 import { join } from "node:path";
+import { Command, Option } from "commander";
+import { totalCost, type AICall, type CheckResult } from "../check-result.js";
+import { PROVIDERS, type ProviderName } from "../providers.js";
+import { formatCost } from "../test-writer.js";
 import type { Verdict } from "../verdict.js";
 import { createRepo, loadCases, type EvalCase } from "./cases.js";
 import { createTempRoot, forEachCase } from "./parallel.js";
-import { checkWithTestFile } from "./run-check.js";
+import { checkWithAI, checkWithTestFile } from "./run-check.js";
+
+interface CheckCasesOptions {
+  reviewer?: ProviderName;
+  reviewerModel?: string;
+}
+
+interface Reviewer {
+  provider: ProviderName;
+  model: string;
+}
 
 interface TestCheck {
   file: string;
-  status: "ok" | "WRONG" | "skip";
+  status: "ok" | "WRONG" | "error" | "skip";
   text: string;
+  review?: CheckResult["review"]; // only when the reviewer judged this test
+  calls?: AICall[];
+}
+
+const program = new Command()
+  .name("npm run eval:check --")
+  .description("Checks the eval cases with their hand-written tests. This is free, unless you use --reviewer.")
+  .argument("[cases...]", "names of the cases to check (default: all)")
+  .addOption(
+    new Option("--reviewer <name>", "let an AI review the tests that look like proof; this costs money").choices(Object.keys(PROVIDERS)),
+  )
+  .option("--reviewer-model <id>", "model that reviews the tests (default: the default model of the reviewer)")
+  .action(async (names: string[], options: CheckCasesOptions) => {
+    const reviewer = chooseReviewer(options);
+    const cases = await loadCases([...new Set(names)]);
+    const allRight = await checkCases(cases, await createTempRoot(), reviewer);
+    process.exitCode = allRight ? 0 : 1;
+  });
+
+function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesOptions): Reviewer | undefined {
+  if (!provider) {
+    if (reviewerModel) throw new Error("--reviewer-model needs --reviewer.");
+    return undefined;
+  }
+  const { apiKeyName, defaultModel } = PROVIDERS[provider];
+  if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
+  return { provider, model: reviewerModel ?? defaultModel };
 }
 
 // Runs the hand-written tests of one case.
-async function checkCase(evalCase: EvalCase, root: string): Promise<TestCheck[]> {
+async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | undefined): Promise<TestCheck[]> {
   const { name, claim, expected, proofFile, trapFile } = evalCase;
   if (!proofFile) return [{ file: "-", status: "skip", text: "No correct test exists for this claim." }];
 
@@ -29,6 +72,10 @@ async function checkCase(evalCase: EvalCase, root: string): Promise<TestCheck[]>
     await createRepo(evalCase, repo);
     for (const [file, path, wanted] of tests) {
       if (!path) continue;
+      if (reviewer) {
+        checks.push(await checkReview(evalCase, repo, file, path, wanted, reviewer, join(root, `${name}-${file}.json`)));
+        continue;
+      }
       const { result, reason } = await checkWithTestFile(repo, claim, path);
       checks.push(
         result === wanted
@@ -38,33 +85,73 @@ async function checkCase(evalCase: EvalCase, root: string): Promise<TestCheck[]>
     }
   } catch (error) {
     // One broken case must not hide the results of the others.
-    checks.push({ file: "-", status: "WRONG", text: (error as Error).message });
+    checks.push({ file: "-", status: reviewer ? "error" : "WRONG", text: (error as Error).message });
   }
   return checks;
 }
 
+// Runs one hand-written test, and lets the reviewer judge it when it looks like proof.
+async function checkReview(
+  { claim, expected }: EvalCase,
+  repo: string,
+  file: string,
+  path: string,
+  wantedBefore: Verdict["result"], // the verdict without a review
+  reviewer: Reviewer,
+  jsonFile: string,
+): Promise<TestCheck> {
+  const args = ["--test-file", path, "--reviewer", reviewer.provider, "--reviewer-model", reviewer.model];
+  const { verdict, verdictBeforeReview, review, calls, error } = await checkWithAI(repo, claim, args, jsonFile);
+
+  // A failed review says nothing about how well the reviewer judges.
+  const problem = error ?? calls.find((call) => call.error)?.error;
+  if (problem || !verdict) return { file, status: "error", text: problem ?? "There is no verdict.", calls };
+
+  const before = (verdictBeforeReview ?? verdict).result;
+  // Otherwise a trap that is no trap would look like a good review.
+  if (before !== wantedBefore) {
+    return { file, status: "error", text: `${before} without a review. Expected: ${wantedBefore}.`, calls };
+  }
+  const text = `${verdict.result}. ${verdict.reason}`;
+  return verdict.result === expected
+    ? { file, status: "ok", text, review, calls }
+    : { file, status: "WRONG", text: `${text} Expected: ${expected}.`, review, calls };
+}
+
 // Returns whether every test gave the expected verdict.
-async function checkCases(cases: EvalCase[], root: string): Promise<boolean> {
+async function checkCases(cases: EvalCase[], root: string, reviewer: Reviewer | undefined): Promise<boolean> {
   const width = Math.max(...cases.map((c) => c.name.length)) + 2;
-  let right = 0;
-  let wrong = 0;
+  const all: TestCheck[] = [];
+  if (reviewer) console.log(`Reviewer: ${reviewer.model}\n`);
 
   await forEachCase(cases, async (evalCase) => {
-    for (const { file, status, text } of await checkCase(evalCase, root)) {
+    for (const check of await checkCase(evalCase, root, reviewer)) {
+      const { file, status, text, review } = check;
       console.log(`${status.padEnd(7)}${evalCase.name.padEnd(width)}${file.padEnd(10)}${text}`);
-      if (status === "ok") right++;
-      if (status === "WRONG") wrong++;
+      if (review) console.log(`${" ".repeat(7)}Review: ${review.reason}`);
+      all.push(check);
     }
   });
 
+  const count = (status: TestCheck["status"], checks = all) => checks.filter((c) => c.status === status).length;
+  const [right, wrong, errors] = [count("ok"), count("WRONG"), count("error")];
   console.log();
-  console.log(`${right} of ${right + wrong} tests gave the expected verdict.`);
-  return wrong === 0;
+  if (reviewer) {
+    const line = (label: string, value: string | number) => console.log(`${label.padEnd(28)}${value}`);
+    const reviewed = (file: string) => all.filter((c) => c.review && c.file === file);
+    const [weak, correct] = [reviewed("trap.cs"), reviewed("proof.cs")];
+    line("Weak tests approved:", `${count("WRONG", weak)} of ${weak.length}`);
+    line("Correct tests rejected:", `${count("WRONG", correct)} of ${correct.length}`);
+    if (errors > 0) line("Errors, not counted above:", errors);
+    line("Cost:", formatCost(totalCost(all.flatMap((c) => c.calls ?? []))));
+  } else {
+    console.log(`${right} of ${right + wrong} tests gave the expected verdict.`);
+  }
+  return wrong === 0 && errors === 0;
 }
 
 try {
-  const allRight = await checkCases(await loadCases(process.argv.slice(2)), await createTempRoot());
-  process.exitCode = allRight ? 0 : 1;
+  await program.parseAsync();
 } catch (error) {
   console.error(`Error: ${(error as Error).message}`);
   process.exitCode = 1;
