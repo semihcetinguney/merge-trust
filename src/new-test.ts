@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { runSingleTest, type SingleTestRun } from "./dotnet.js";
 import type { TestProposal } from "./test-writer.js";
@@ -8,6 +8,27 @@ export type NewTest = NonNullable<TestProposal["test"]>;
 
 // Chosen here and not by the AI, so its answer cannot decide where a file is written.
 const FILE_NAME = "MergeTrustGeneratedTest.cs";
+
+// Reads a test from a .cs file, to use instead of asking the AI.
+// A simple text search is enough, because the file must hold one class with one [Fact].
+export async function readTestFile(path: string): Promise<NewTest> {
+  let code: string;
+  try {
+    code = (await readFile(path, "utf8")).replace(/^\uFEFF/, "");
+  } catch (error) {
+    throw new Error(`Could not read --test-file: ${(error as Error).message}`);
+  }
+
+  // Comments could mention a class or a [Fact], so they are left out of the search.
+  const source = code.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+  const classes = [...source.matchAll(/\bclass\s+(\w+)/g)];
+  const facts = [...source.matchAll(/\[Fact\b/g)];
+  const methods = [...source.matchAll(/\[Fact\b[^{;]*?\b(?:void|Task)\s+(\w+)\s*\(/g)];
+  if (classes.length !== 1 || facts.length !== 1 || methods.length !== 1) {
+    throw new Error(`--test-file must contain exactly one class with one [Fact] method: ${path}`);
+  }
+  return { className: classes[0][1], testName: methods[0][1], code };
+}
 
 // Returns Class.Method, which selects the test in dotnet.
 // The names come from the AI, so anything that is not a plain C# name is refused.

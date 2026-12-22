@@ -29,7 +29,14 @@ export function formatReport(claim: string, base: TestRun, head: TestRun): strin
 export function formatNewTest(testName: string, base: SingleTestRun, head: SingleTestRun): string {
   // "did not build" is wider than the normal column.
   const width = Math.max(10, base.result.length + 2);
-  const lines = [`New test: ${testName}`, "", row("", "Base", "Head", width), row("Result", base.result, head.result, width)];
+  const lines = [
+    `New test: ${testName}`,
+    "",
+    row("", "Base", "Head", width),
+    row("Result", base.result, head.result, width),
+    "",
+    `Meaning: ${meaning(base, head)}`,
+  ];
 
   for (const [name, run] of [["Base", base], ["Head", head]] as const) {
     if (run.result === "passed") continue;
@@ -38,6 +45,21 @@ export function formatNewTest(testName: string, base: SingleTestRun, head: Singl
     lines.push("", title, ...run.details.split(/\r?\n/).map((line) => `  ${line}`));
   }
   return lines.join("\n");
+}
+
+// Says in one sentence what the two results of the new test mean together.
+function meaning(base: SingleTestRun, head: SingleTestRun): string {
+  if (base.result === "did not build") return "No proof. The test does not compile on base.";
+  if (head.result === "did not build") return "No proof. The test does not compile on head.";
+  if (base.result === "did not run" || head.result === "did not run") {
+    return "No proof. The test did not run on both versions.";
+  }
+  if (base.result === "failed" && head.result === "passed") {
+    return "The test supports the claim. It fails on base and passes on head.";
+  }
+  if (base.result === "failed") return "No proof. The test fails on head too.";
+  if (head.result === "passed") return "No proof. The test passes on both, so it does not show the change.";
+  return "No proof. The test passes on base and fails on head, the opposite of what a fix does.";
 }
 
 function failedTests(base: TestRun, head: TestRun): string[] {
