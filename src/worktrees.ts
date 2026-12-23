@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stopDotnet } from "./dotnet.js";
 import { git } from "./git.js";
 
 // One version of the repository, checked out in its own temporary folder.
@@ -45,6 +46,7 @@ export async function withWorktrees<T>(
 
   // Ctrl+C ends the program without running `finally`, so clean up here too.
   const onSignal = () => {
+    stopDotnet(); // first, because it still writes files in these folders
     cleanup();
     process.exit(130);
   };

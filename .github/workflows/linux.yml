@@ -1,0 +1,59 @@
+# Builds MergeTrust and runs the free case check on Linux. No AI and no API key is used.
+name: Linux
+
+on:
+  push:
+  workflow_dispatch: # also adds a button on GitHub to start it by hand
+
+permissions:
+  contents: read
+
+# A new push to the same branch replaces a run that is still busy.
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest version that the README promises
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x # used by the shop in evals/template
+      - run: npm ci
+      - run: npm run build
+
+      # A cancelled pipeline sends SIGTERM. Runs before the case check, so every dotnet process here is from this step.
+      - name: Stopping a check leaves nothing behind
+        shell: bash
+        run: |
+          shop="$RUNNER_TEMP/shop"
+          log="$RUNNER_TEMP/check.log"
+          change=evals/cases/discount-applied-twice
+          commit() { git -C "$shop" add --all && git -C "$shop" -c user.name=ci -c user.email=ci@example.invalid commit --quiet -m "$1"; }
+          cp -r evals/template "$shop"
+          git -C "$shop" init --quiet
+          cp -r "$change/base/." "$shop/src/Shop/" && commit "Old code"
+          cp -r "$change/head/." "$shop/src/Shop/" && commit "New code"
+
+          node dist/cli.js check --repo "$shop" --base HEAD~1 --claim "Test" --test-file "$change/proof.cs" > "$log" 2>&1 &
+          pid=$!
+          for _ in $(seq 60); do pgrep -x dotnet > /dev/null && break; sleep 0.5; done
+          pgrep -x dotnet > /dev/null || { echo "dotnet never started"; cat "$log"; exit 1; }
+          sleep 2 # let the build start its own processes
+
+          kill -TERM "$pid"
+          code=0
+          wait "$pid" || code=$?
+          sleep 1
+          cat "$log"
+          [ "$code" = 130 ] || { echo "Expected exit code 130, got $code"; exit 1; }
+          if pgrep -a dotnet; then echo "dotnet is still running"; exit 1; fi
+          if ls -d /tmp/mergetrust-* 2> /dev/null; then echo "Temporary folders are left"; exit 1; fi
+
+      - run: npm run eval:check

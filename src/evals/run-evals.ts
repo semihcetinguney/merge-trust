@@ -4,8 +4,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Command, InvalidArgumentError, Option } from "commander";
+import { Command, Option } from "commander";
 import { totalCost, type CheckResult } from "../check-result.js";
+import { parseDollars, requireKnownPrice } from "../cost-limit.js";
 import { git } from "../git.js";
 import { missingModel, PROVIDERS, type ProviderName } from "../providers.js";
 import { formatCost, hidePersonalDetails } from "../test-writer.js";
@@ -130,13 +131,10 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
 // Checked before anything runs: a model must be chosen, its key must be set, and the cost limit only works when the price is known.
 async function chooseModel(provider: ProviderName, model: string | undefined, option: string): Promise<ModelChoice> {
   if (!model) throw missingModel(option, provider);
-  const { apiKeyName, prices, create } = PROVIDERS[provider];
+  const { apiKeyName, create } = PROVIDERS[provider];
   const apiKey = process.env[apiKeyName];
   if (!apiKey) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
-  // Without a price list, the provider reports the cost itself.
-  if (prices && !Object.hasOwn(prices, model)) {
-    throw new Error(`The price of "${model}" is not known, so the cost limit would not work. Choose from: ${Object.keys(prices).join(", ")}`);
-  }
+  requireKnownPrice(provider, model);
   await create(apiKey, model); // refuses a model that cannot work
   return { provider, model };
 }
@@ -191,12 +189,6 @@ function formatCase({ name, expected, verdict, error, costUsd }: CaseResult, wid
 
 function toJson(run: EvalRun): string {
   return `${JSON.stringify(run, null, 2)}\n`;
-}
-
-function parseDollars(value: string): number {
-  const dollars = Number(value);
-  if (!Number.isFinite(dollars) || dollars <= 0) throw new InvalidArgumentError("must be a number of dollars above 0.");
-  return dollars;
 }
 
 try {
