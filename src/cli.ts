@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
-import { collectContext } from "./context.js";
+import { collectContext, type ChangeContext } from "./context.js";
 import { buildCode, type BuildResult } from "./dotnet.js";
 import { git } from "./git.js";
-import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
+import { newTestName, readTestFile, runNewTest, type NewTest, type TestProject } from "./new-test.js";
+import { addOwnProject } from "./own-project.js";
 import type { AIProvider } from "./provider.js";
 import { missingModel, PROVIDERS, type ProviderName } from "./providers.js";
 import { readPullRequest, withPullRequest } from "./pull-request.js";
@@ -60,7 +61,7 @@ program
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .option("--claim <text>", "what the change is supposed to do (default with --pr: the title of the pull request)")
   .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
-  .option("--test-project <path>", "test project for the new test, when there is more than one")
+  .option("--test-project <path>", "test project for the new test, when more than one fits")
   .addOption(
     new Option("--test-file <path>", "use the test in this .cs file instead of asking the AI; repeat it to give a test for each retry")
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
@@ -136,19 +137,43 @@ program
         return couldNotTest(`No test was written: ${collected.reason}`);
       }
 
-      const { context } = collected;
-      console.log(`Test project: ${context.testProject.path}`);
+      let testProject: TestProject;
+      let context: ChangeContext;
+      if ("existing" in collected.testProject) {
+        const file = collected.testProject.existing;
+        testProject = { file, locate: () => ({ path: file.path }) };
+        context = { ...collected.context, testProject: file };
+      } else {
+        // Built before the AI call too, so a project that cannot work costs nothing.
+        console.log("No xUnit project covers the changed code. Adding MergeTrust's own to both temporary copies...");
+        const { own } = collected.testProject;
+        const added = await addOwnProject(base, head, own, options.timeout);
+        if ("reason" in added) {
+          if (added.output) console.log(`\nLast lines of the build output:\n${added.output}`);
+          return couldNotTest(`No test was written: ${added.reason}`);
+        }
+        const { helperProjects } = added;
+        if (helperProjects.length < own.helperProjects.length) {
+          console.log(`It cannot use the helpers of ${own.helperProjects.join(", ")}, because it does not build with them.`);
+        } else if (helperProjects.length > 0) {
+          console.log(`It can use the helpers of ${helperProjects.join(", ")}.`);
+        }
+        testProject = added.project;
+        context = { ...collected.context, testProject: testProject.file, ownProject: { helperProjects } };
+      }
+      console.log(`Test project: ${testProject.file.path}`);
       const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
-      const checkoutDirs = [base.dir, head.dir];
+      // The parent folders hold our own test project.
+      const checkoutDirs = [base.dir, head.dir, dirname(base.dir), dirname(head.dir)];
 
       let lastRun: { test: NewTest; baseFailure: string } | undefined;
 
       const run: TrySteps["run"] = async (tryNumber, test) => {
         console.log();
         console.log("Running the new test on base...");
-        const onBase = await runNewTest(base, context.testProject.path, test, tryNumber, options.timeout);
+        const onBase = await runNewTest(base, testProject, test, tryNumber, options.timeout);
         console.log("Running the new test on head...");
-        const onHead = await runNewTest(head, context.testProject.path, test, tryNumber, options.timeout);
+        const onHead = await runNewTest(head, testProject, test, tryNumber, options.timeout);
         console.log();
         console.log(formatNewTest(newTestName(test), onBase, onHead));
         lastRun = { test, baseFailure: onBase.details };

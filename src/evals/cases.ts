@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, readFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import { git } from "../git.js";
 
 const EVALS_DIR = fileURLToPath(new URL("../../evals/", import.meta.url));
 const TEMPLATE_DIR = join(EVALS_DIR, "template");
+const OTHER_TESTS_DIR = join(EVALS_DIR, "other-tests");
 const CASES_DIR = join(EVALS_DIR, "cases");
 
 // The content of a case.json. Only the claim is ever sent to the AI.
@@ -15,6 +16,8 @@ const CaseInfo = z.strictObject({
   expected: z.enum(["proven", "not proven", "couldn't test"]), // the right verdict
   why: z.string(), // why that is the right verdict
   trap: z.string().optional(), // what is wrong with trap.cs
+  // What the shop has instead of its xUnit tests: a folder in evals/other-tests.
+  tests: z.enum(["nunit", "mstest", "none"]).optional(),
 });
 
 // A code change with a claim, for which the right verdict is known.
@@ -72,6 +75,10 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
 
   const sourceDir = join(dir, "src", "Shop");
   await cp(TEMPLATE_DIR, dir, { recursive: true });
+  if (evalCase.tests) {
+    await rm(join(dir, "tests"), { recursive: true });
+    await cp(join(OTHER_TESTS_DIR, evalCase.tests), dir, { recursive: true });
+  }
   await cp(join(evalCase.dir, "base"), sourceDir, { recursive: true });
   await commit(dir, "Old code");
 
