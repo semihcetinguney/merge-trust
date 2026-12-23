@@ -8,7 +8,7 @@ branding:
 
 inputs:
   provider:
-    description: "Company whose AI writes the test: anthropic, openai, gemini or openrouter."
+    description: "Company whose AI writes the test: anthropic, openai, gemini, openrouter or copilot."
     required: true
   model:
     description: Model that writes the test, such as claude-sonnet-5-6.
@@ -31,6 +31,8 @@ inputs:
     description: Needed when gemini writes or reviews.
   openrouter-api-key:
     description: Needed when openrouter writes or reviews.
+  copilot-github-token:
+    description: Needed when copilot writes or reviews. A fine-grained token with the "Copilot Requests" permission.
 
 outputs:
   verdict:
@@ -71,7 +73,14 @@ runs:
       working-directory: ${{ runner.temp }}
       env:
         MERGETRUST_VERSION: 0.1.1 # the npm version this Action was tested with
-      run: npm install --prefix "$RUNNER_TEMP/mergetrust" --no-audit --no-fund "merge-trust@$MERGETRUST_VERSION"
+        COPILOT_SDK_VERSION: 2.0.16
+        PROVIDER: ${{ inputs.provider }}
+        REVIEWER: ${{ inputs.reviewer }}
+      run: |
+        packages=("merge-trust@$MERGETRUST_VERSION")
+        # About 235 MB, so only when it is used.
+        if [ "$PROVIDER" = copilot ] || [ "$REVIEWER" = copilot ]; then packages+=("@microsoft/copilot-sdk@$COPILOT_SDK_VERSION"); fi
+        npm install --prefix "$RUNNER_TEMP/mergetrust" --no-audit --no-fund "${packages[@]}"
 
     - if: steps.guard.outputs.run == 'true'
       shell: bash
@@ -89,6 +98,7 @@ runs:
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
         OPENROUTER_API_KEY: ${{ inputs.openrouter-api-key }}
+        COPILOT_GITHUB_TOKEN: ${{ inputs.copilot-github-token }}
       run: |
         # The target branch may have moved on, so compare with the point where the pull request branched off.
         if ! base=$(git merge-base "$BASE_SHA" "$HEAD_SHA"); then

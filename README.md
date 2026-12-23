@@ -47,6 +47,15 @@ The new test is always an xUnit test. If no xUnit project covers the changed cod
 - If it does not build, the verdict is `couldn't test`, and nothing is sent to the AI.
 - It does not support code that only targets .NET Framework, such as `net48`, or a mobile platform.
 
+### Building your project
+
+MergeTrust builds only its temporary copies, and changes two things so that more projects build and run:
+
+- If the .NET version that your tests need is not installed, they run on the next newer major version that is.
+- NuGet's warnings about packages with a known security problem are turned off, because they could stop a build that has nothing to do with the claim. So MergeTrust does not tell you about such packages.
+
+If your project asks for a .NET SDK that is not installed, the verdict is `couldn't test`, and MergeTrust names the version to install.
+
 ### What decides the verdict
 
 The AI does not decide whether the test passed. That comes from running it.
@@ -87,26 +96,42 @@ Later I added four cases, for shops with NUnit tests, MSTest tests or no tests: 
 
 Run on 2026-12-23, with Claude Opus 5.6 as the reviewer. This is a single run, so its numbers are not added to the table above.
 
+### Real open-source pull requests
+
+I also ran 6 checks on 5 merged bug fixes from open-source projects. In 4 checks the claim was right. In the other 2, I gave a wrong claim on purpose.
+
+| Pull request                                                                | Claim | Verdict      | Cost with review |
+| --------------------------------------------------------------------------- | ----- | ------------ | ---------------- |
+| [Stateless 646](https://github.com/dotnet-state-machine/stateless/pull/646) | Right | `proven`     | $0.135           |
+| [CsvHelper 2060](https://github.com/JoshClose/CsvHelper/pull/2060)          | Right | `proven`     | $0.070           |
+| [CsvHelper 2297](https://github.com/JoshClose/CsvHelper/pull/2297)          | Right | `proven`     | $0.118           |
+| [Cronos 95](https://github.com/HangfireIO/Cronos/pull/95)                   | Right | `proven`     | $0.092           |
+| [Cronos 94](https://github.com/HangfireIO/Cronos/pull/94)                   | Wrong | `not proven` | $0.080           |
+| [CsvHelper 2060](https://github.com/JoshClose/CsvHelper/pull/2060)          | Wrong | `not proven` | $0.040           |
+
+Run on 2026-12-23. Claude Sonnet 5.6 wrote the tests and Claude Opus 5.6 was the reviewer. All 6 verdicts were right, for $0.53 in total.
+
+This is a small number, and not a random choice: I picked pull requests that I expected to build, and first checked with hand-written tests that they could be tested. Some others that I tried needed a .NET SDK that I had not installed.
+
 ### What these numbers do not show
 
-- There are only 16 cases. They are small, and I made them myself. Real pull requests are larger and messier.
+- There are only 16 cases of my own. They are small, and I made them myself. Real pull requests are larger and messier, and I have checked only a few.
 - In the first table, the 18 fake fixes are 6 different ones, each checked 3 times. Repeating them shows how steady a model is, not how it does on other code.
 - Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
 - The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
 - Only Sonnet has run the four newer cases, and only once.
-- No OpenAI or Gemini model has been measured, and no model through OpenRouter.
 
 The cases are in [`evals/cases`](evals/cases).
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
 
 ```
 npm install -g merge-trust
 ```
 
-Set the API key of each provider you want to use as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY`. This sets one until you close the terminal:
+Set the API key of each provider you want to use as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY`. For GitHub Copilot, set a token as `COPILOT_GITHUB_TOKEN`, as [explained below](#models-through-github-copilot). This sets one until you close the terminal:
 
 ```
 $env:ANTHROPIC_API_KEY = "your-key"    # PowerShell
@@ -125,7 +150,7 @@ To check a pull request on GitHub, give its link instead:
 mergetrust check --pr https://github.com/owner/my-shop/pull/12 --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
-MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. This works for public repositories, needs no GitHub token, and posts nothing on GitHub.
+MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. This works for public repositories, needs no GitHub token, and posts nothing on GitHub. Without a token, GitHub allows about 60 requests per hour from your network, so many checks in a short time can reach that limit.
 
 Useful options:
 
@@ -133,9 +158,9 @@ Useful options:
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
 | `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run.                                             |
-| `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai`, `gemini` or `openrouter`. Required, unless you use `--test-file`.                          |
+| `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai`, `gemini`, `openrouter` or `copilot`. Required, unless you use `--test-file`.               |
 | `--model <id>`          | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
-| `--reviewer <name>`     | Adds the review: `anthropic`, `openai`, `gemini` or `openrouter`. Off by default. It can be another provider than the one that writes.         |
+| `--reviewer <name>`     | Adds the review, by one of the same providers. Off by default. It can be another provider than the one that writes.                            |
 | `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
 | `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
 | `--max-cost <dollars>`  | Starts no new AI call once this much is spent. No limit by default.                                                                            |
@@ -151,7 +176,7 @@ One check makes at most 5 AI calls: 4 to write a test, and 1 to review it. With 
 
 - The cost of a call is only known afterwards, so the last call can go over the limit.
 - If the limit stops a new try or the review, the verdict is `couldn't test`, with exit code 2. A test that was not reviewed never counts as proof when you asked for a review.
-- It needs a model with a known price, and refuses any other before anything is built.
+- It needs a model with a known price, and refuses any other before anything is built. OpenRouter and GitHub Copilot report the cost themselves, so there every model is accepted.
 
 ### Models through OpenRouter
 
@@ -167,13 +192,36 @@ mergetrust check --repo . --base main --head my-fix --claim "The discount is app
 - Your code goes to OpenRouter and to the company that runs the model. In your [privacy settings](https://openrouter.ai/settings/privacy) you can block companies that train on it.
 - A weaker model can be fooled by a fake fix, as Haiku was in the results above.
 
+### Models through GitHub Copilot
+
+With `--provider copilot`, MergeTrust uses your Copilot subscription, so you need no other API key.
+
+1. Install Copilot's package in the same place as MergeTrust. It is separate because it takes about 235 MB:
+
+   ```
+   npm install -g @microsoft/copilot-sdk
+   ```
+
+2. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub. Choose your own account as the resource owner, and add the account permission **Copilot Requests**. Classic tokens do not work.
+3. Set it as `COPILOT_GITHUB_TOKEN`, in the same way as an API key.
+
+```
+mergetrust check --repo . --base main --head my-fix --claim "The discount is applied only once to the cart total" --provider copilot --model claude-sonnet-5.6
+```
+
+- Which models you can use depends on your subscription, and on the settings of your organization if it pays for Copilot. With an unknown name, MergeTrust lists the ones you have.
+- On Copilot Free and Copilot Student, [GitHub chooses the model for you](https://docs.github.com/en/copilot/reference/ai-models/supported-models). MergeTrust has not been tested with those plans.
+- Every call uses AI credits of your subscription. The cost shown is what Copilot reports, at $0.01 per credit, also when the credits are included in what you already pay.
+- Copilot only answers. MergeTrust gives it no tools, so it cannot read your files or run commands, and it does not load your own Copilot settings or instructions.
+- The diff and related code go to GitHub Copilot, as with every other provider.
+
 ## Use it on GitHub
 
 MergeTrust is also a GitHub Action. It checks a pull request in your own .NET repository and posts the verdict as a comment. After a new push, it updates that comment.
 
 **See it live:** [this demo pull request](https://github.com/semihcetinguney/cart-demo/pull/1) fixes a bug that I added on purpose and that the existing tests miss. MergeTrust wrote the missing test and posted `proven`.
 
-1. In your repository, open **Settings > Secrets and variables > Actions** and add your API key as a secret, such as `ANTHROPIC_API_KEY`.
+1. In your repository, open **Settings > Secrets and variables > Actions** and add your API key as a secret, such as `ANTHROPIC_API_KEY`. For GitHub Copilot, add your token as `COPILOT_GITHUB_TOKEN`.
 2. Add this file as `.github/workflows/mergetrust.yml`:
 
 ```yaml
@@ -222,7 +270,7 @@ Then add the `bug` label to a pull request. GitHub creates this label in every n
 - **It runs the code of the pull request** on GitHub's machine, in the same job. Use it in repositories where you trust everyone who can push.
 - **It works in private repositories.** The diff and related code still go to the AI provider.
 
-Other inputs are `claim`, `test-project`, `openai-api-key`, `gemini-api-key` and `openrouter-api-key`. They are described in [`action.yml`](action.yml).
+Other inputs are `claim`, `test-project`, `openai-api-key`, `gemini-api-key`, `openrouter-api-key` and `copilot-github-token`. They are described in [`action.yml`](action.yml). With `copilot`, the Action installs Copilot's package itself.
 
 ## Run the evals yourself
 
@@ -234,7 +282,7 @@ cd merge-trust
 npm install
 ```
 
-Create a file called `.env` in this folder with the key of each provider you want to use, such as `ANTHROPIC_API_KEY=your-key`. Git ignores this file. Then run:
+Create a file called `.env` in this folder with the key of each provider you want to use, such as `ANTHROPIC_API_KEY=your-key` or `COPILOT_GITHUB_TOKEN=your-token`. Git ignores this file. `npm install` already added Copilot's package here. Then run:
 
 ```
 npm run eval:check

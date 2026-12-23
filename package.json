@@ -47,7 +47,16 @@
     "openai": "^7.80.0",
     "zod": "^4.6.7"
   },
+  "peerDependencies": {
+    "@microsoft/copilot-sdk": "^2.0.16"
+  },
+  "peerDependenciesMeta": {
+    "@microsoft/copilot-sdk": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@microsoft/copilot-sdk": "^2.0.16",
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
