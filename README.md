@@ -134,11 +134,20 @@ Useful options:
 | `--reviewer <name>`     | Adds the review: `anthropic`, `openai`, `gemini` or `openrouter`. Off by default. It can be another provider than the one that writes.         |
 | `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
 | `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
+| `--max-cost <dollars>`  | Starts no new AI call once this much is spent. No limit by default.                                                                            |
 | `--json <path>`         | Also saves the verdict, the tests and the cost in a file.                                                                                      |
 
 `node dist/cli.js check --help` lists all of them.
 
 **Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
+
+### Limit the cost
+
+One check makes at most 5 AI calls: 4 to write a test, and 1 to review it. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
+
+- The cost of a call is only known afterwards, so the last call can go over the limit.
+- If the limit stops a new try or the review, the verdict is `couldn't test`, with exit code 2. A test that was not reviewed never counts as proof when you asked for a review.
+- It needs a model with a known price, and refuses any other before anything is built.
 
 ### Models through OpenRouter
 

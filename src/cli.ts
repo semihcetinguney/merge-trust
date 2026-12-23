@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
 import { collectContext, type ChangeContext } from "./context.js";
+import { costLimitProblem, parseDollars, requireKnownPrice } from "./cost-limit.js";
 import { buildCode, type BuildResult } from "./dotnet.js";
 import { git } from "./git.js";
 import { newTestName, readTestFile, runNewTest, type NewTest, type TestProject } from "./new-test.js";
@@ -31,6 +32,7 @@ interface CheckOptions {
   reviewer?: ProviderName;
   reviewerModel?: string;
   retries: number;
+  maxCost?: number;
   dryRun?: boolean;
   json?: string;
 }
@@ -79,6 +81,7 @@ program
   )
   .option("--reviewer-model <id>", "model that reviews the test; required with --reviewer")
   .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
+  .option("--max-cost <dollars>", "start no new AI call once this much is spent (default: no limit)", parseDollars)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
   .addOption(
     new Option("--json <path>", "also save the verdict, the tests and the cost of every AI call in this file").conflicts("dryRun"),
@@ -99,6 +102,7 @@ program
     if (options.reviewer && !options.reviewerModel) {
       throw missingModel("--reviewer-model", options.reviewer);
     }
+    if (options.reviewer && options.maxCost !== undefined) requireKnownPrice(options.reviewer, options.reviewerModel!);
     const reviewer = options.reviewer && !options.dryRun ? await createReviewer(options.reviewer, options.reviewerModel!) : undefined;
     if (options.testFile && options.testFile.length > options.retries + 1) {
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
@@ -184,6 +188,9 @@ program
       // Only a test that looks like proof is reviewed. Any other verdict stands without a review.
       const review = async (verdict: Verdict): Promise<Verdict> => {
         if (!reviewer || !lastRun || verdict.result !== "proven") return verdict;
+        const limit = costLimitProblem(result.calls, options.maxCost);
+        // Without the review that was asked for, the test must not count as proof.
+        if (limit) return couldNotTest(`The test fails on base and passes on head, but it was not reviewed. ${limit}`);
         console.log();
         console.log(`Asking ${reviewer.model} to review the test...`);
         result.verdictBeforeReview = verdict;
@@ -237,6 +244,7 @@ program
       try {
         const verdict = await testClaim(maxTries, {
           run,
+          whyStop: () => costLimitProblem(result.calls, options.maxCost),
           write: async (tryNumber, failed) => {
             console.log();
             if (failed) console.log(failed.problem);
@@ -291,11 +299,12 @@ program
 
 // The provider and model have no default, because the code is sent to that company.
 // A dry run gets no provider, because it sends nothing.
-async function chooseWriter({ provider: name, model, dryRun }: CheckOptions): Promise<{ name: ProviderName; model: string; provider?: AIProvider }> {
+async function chooseWriter({ provider: name, model, maxCost, dryRun }: CheckOptions): Promise<{ name: ProviderName; model: string; provider?: AIProvider }> {
   if (!name) {
     throw new Error(`Missing --provider. Choose who writes the test: ${Object.keys(PROVIDERS).join(", ")}. Or use your own test with --test-file.`);
   }
   if (!model) throw missingModel("--model", name);
+  if (maxCost !== undefined) requireKnownPrice(name, model);
   if (dryRun) return { name, model };
   const { apiKeyName, create } = PROVIDERS[name];
   const apiKey = process.env[apiKeyName];

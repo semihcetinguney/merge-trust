@@ -181,6 +181,15 @@ function isCrash(message: string): boolean {
   return /^[\w.+`]+ :(\s|$)/.test(message);
 }
 
+// The dotnet commands that are running now.
+const running = new Set<number>();
+
+// Stops everything that dotnet is doing. Needed when MergeTrust itself is stopped: on Linux and macOS
+// dotnet has its own process group, so Ctrl+C and a cancelled pipeline do not reach it.
+export function stopDotnet(): void {
+  for (const pid of running) killTree(pid);
+}
+
 const NO_API_KEYS = Object.fromEntries(Object.values(PROVIDERS).map((provider) => [provider.apiKeyName, undefined]));
 
 function runWithTimeout(
@@ -199,6 +208,9 @@ function runWithTimeout(
       detached: process.platform !== "win32",
     });
 
+    const { pid } = child; // undefined when dotnet could not start
+    if (pid !== undefined) running.add(pid);
+
     let output = "";
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (output += chunk));
@@ -206,7 +218,7 @@ function runWithTimeout(
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      killTree(child.pid);
+      killTree(pid);
     }, timeoutMs);
 
     child.on("error", (error) => {
@@ -214,6 +226,7 @@ function runWithTimeout(
       reject(new Error(`Could not start ${command}: ${error.message}. Is the .NET SDK installed?`));
     });
     child.on("close", (exitCode) => {
+      if (pid !== undefined) running.delete(pid);
       clearTimeout(timer);
       resolve({ timedOut, exitCode, output });
     });

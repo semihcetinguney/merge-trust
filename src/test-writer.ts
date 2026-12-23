@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
+import { dirname } from "node:path";
 import { z } from "zod";
 import type { ChangeContext, SourceFile } from "./context.js";
 import type { AIAnswer, AIProvider } from "./provider.js";
@@ -104,6 +105,8 @@ export function hidePersonalDetails(text: string, checkoutDirs: string[]): strin
   const dirs = checkoutDirs.flatMap((dir) => [dir, realpathSync.native(dir)]);
   const replacements = [...dirs.map((dir) => [dir, "."]), [homedir(), "~"]];
   for (const [folder, replacement] of replacements) {
+    // In some containers the home folder is "/". Replacing that would change every slash.
+    if (dirname(folder) === folder) continue;
     // Matches both kinds of slashes, and ignores case as Windows does.
     const pattern = folder
       .split(/[\\/]/)

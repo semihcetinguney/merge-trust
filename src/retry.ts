@@ -15,6 +15,8 @@ export interface TrySteps {
   // `failed` is the previous try, or undefined for the first one. Returns null when no test is possible.
   write(tryNumber: number, failed: FailedTry | undefined): Promise<NewTest | null>;
   run(tryNumber: number, test: NewTest): Promise<{ base: SingleTestRun; head: SingleTestRun }>;
+  // Asked before every new try: a reason to stop, such as a cost limit, or undefined to go on.
+  whyStop?(): string | undefined;
 }
 
 // Gets a test and runs it, again and again until it gives a real answer or `maxTries` is reached.
@@ -41,6 +43,8 @@ export async function testClaim(maxTries: number, steps: TrySteps): Promise<Verd
     if (tryNumber >= maxTries) {
       return tryNumber === 1 ? verdict : { ...verdict, reason: `${verdict.reason} No usable test after ${tryNumber} tries.` };
     }
+    const stop = steps.whyStop?.();
+    if (stop) return { ...verdict, reason: `${verdict.reason} ${stop}` };
   }
 }
 
