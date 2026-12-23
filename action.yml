@@ -70,7 +70,7 @@ runs:
       shell: bash
       working-directory: ${{ runner.temp }}
       env:
-        MERGETRUST_VERSION: 0.1.0 # the npm version this Action was tested with
+        MERGETRUST_VERSION: 0.1.1 # the npm version this Action was tested with
       run: npm install --prefix "$RUNNER_TEMP/mergetrust" --no-audit --no-fund "merge-trust@$MERGETRUST_VERSION"
 
     - if: steps.guard.outputs.run == 'true'

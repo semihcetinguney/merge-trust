@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
@@ -40,11 +41,15 @@ interface CheckOptions {
 // Every retry is another paid call.
 const MAX_RETRIES = 3;
 
+// package.json is one folder up from both src and dist, and npm always includes it in the package.
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+
 const program = new Command();
 
 program
   .name("mergetrust")
   .description("Proves a claimed fix with a test that fails on the old code and passes on the new code.")
+  .version(version, "-v, --version", "show the version of MergeTrust")
   // Throw instead of exiting, so that a wrong option gets our own exit code at the bottom of this file.
   .exitOverride();
 
