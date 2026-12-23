@@ -167,6 +167,62 @@ mergetrust check --repo . --base main --head my-fix --claim "The discount is app
 - Your code goes to OpenRouter and to the company that runs the model. In your [privacy settings](https://openrouter.ai/settings/privacy) you can block companies that train on it.
 - A weaker model can be fooled by a fake fix, as Haiku was in the results above.
 
+## Use it on GitHub
+
+MergeTrust is also a GitHub Action. It checks a pull request in your own .NET repository and posts the verdict as a comment. After a new push, it updates that comment.
+
+1. In your repository, open **Settings > Secrets and variables > Actions** and add your API key as a secret, such as `ANTHROPIC_API_KEY`.
+2. Create a label called `bugfix`.
+3. Add this file as `.github/workflows/mergetrust.yml`:
+
+```yaml
+name: MergeTrust
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write # to post the comment
+
+jobs:
+  check:
+    # Only pull requests with the "bugfix" label, and not again when another label is added.
+    if: contains(github.event.pull_request.labels.*.name, 'bugfix') && (github.event.action != 'labeled' || github.event.label.name == 'bugfix')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: # a new push replaces a check that is still busy
+      group: mergetrust-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # MergeTrust needs the old code too
+          persist-credentials: false # keeps the GitHub token away from the code that is checked
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x # the version your project uses
+      - uses: semihcetinguney/merge-trust@v0
+        with:
+          provider: anthropic
+          model: claude-sonnet-5-6
+          reviewer: anthropic
+          reviewer-model: claude-opus-5-6
+          max-cost: 0.50
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+Then add the `bugfix` label to a pull request. Its title is the claim, so write what the change does, such as "The discount is applied only once to the cart total".
+
+- **It costs money.** Every push to a pull request with the label is a new check. A title like "Update packages" cannot be tested, so give the label only to changes with a clear claim.
+- **It warns, and does not block.** The step also succeeds when the verdict is `not proven` or `couldn't test`. It fails only when the check could not start or the comment could not be posted. To decide yourself, give the step an `id` and read its `verdict` output.
+- **It skips pull requests from forks.** GitHub gives them no API key.
+- **It runs the code of the pull request** on GitHub's machine, in the same job. Use it in repositories where you trust everyone who can push.
+- **It works in private repositories.** The diff and related code still go to the AI provider.
+
+Other inputs are `claim`, `test-project`, `openai-api-key`, `gemini-api-key` and `openrouter-api-key`. They are described in [`action.yml`](action.yml).
+
 ## Run the evals yourself
 
 The cases are not in the npm package, so you need a copy of this repository:

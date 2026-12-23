@@ -1,0 +1,132 @@
+name: MergeTrust
+description: Checks whether a .NET pull request does what its title claims, and posts the verdict as a comment.
+author: Semih Cetinguney
+
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  provider:
+    description: "Company whose AI writes the test: anthropic, openai, gemini or openrouter."
+    required: true
+  model:
+    description: Model that writes the test, such as claude-sonnet-5-6.
+    required: true
+  reviewer:
+    description: Company whose AI reviews a test that looks like proof. No review when left out.
+  reviewer-model:
+    description: Model that reviews the test. Required with reviewer.
+  claim:
+    description: What the change is supposed to do. The title of the pull request when left out.
+  test-project:
+    description: Test project for the new test, when more than one fits.
+  max-cost:
+    description: Starts no new AI call once this many US dollars are spent. No limit when left out.
+  anthropic-api-key:
+    description: Needed when anthropic writes or reviews.
+  openai-api-key:
+    description: Needed when openai writes or reviews.
+  gemini-api-key:
+    description: Needed when gemini writes or reviews.
+  openrouter-api-key:
+    description: Needed when openrouter writes or reviews.
+
+outputs:
+  verdict:
+    description: "proven, not proven or couldn't test. Empty when the pull request was skipped."
+    value: ${{ steps.comment.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    # Every value from outside goes through env. Written straight into a script, a pull request title could run commands.
+    - id: guard
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        REPOSITORY: ${{ github.repository }}
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        # pull_request_target is refused too: it would give the API key to a job that runs the pull request's code.
+        if [ "$EVENT" != pull_request ]; then
+          echo "::error::MergeTrust only works in a workflow that runs on pull_request, not on $EVENT."
+          exit 1
+        fi
+        if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ]; then
+          echo "::notice::MergeTrust skipped this pull request, because it comes from a fork."
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "run=true" >> "$GITHUB_OUTPUT"
+
+    - if: steps.guard.outputs.run == 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24 # the comment script is TypeScript, which Node 22 did not always run directly
+        package-manager-cache: false
+
+    - if: steps.guard.outputs.run == 'true'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        MERGETRUST_VERSION: 0.1.0 # the npm version this Action was tested with
+      run: npm install --prefix "$RUNNER_TEMP/mergetrust" --no-audit --no-fund "merge-trust@$MERGETRUST_VERSION"
+
+    - if: steps.guard.outputs.run == 'true'
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CLAIM: ${{ inputs.claim || github.event.pull_request.title }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        REVIEWER: ${{ inputs.reviewer }}
+        REVIEWER_MODEL: ${{ inputs.reviewer-model }}
+        TEST_PROJECT: ${{ inputs.test-project }}
+        MAX_COST: ${{ inputs.max-cost }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        OPENROUTER_API_KEY: ${{ inputs.openrouter-api-key }}
+      run: |
+        # The target branch may have moved on, so compare with the point where the pull request branched off.
+        if ! base=$(git merge-base "$BASE_SHA" "$HEAD_SHA"); then
+          echo "::error::The commits of the pull request are missing. Use actions/checkout with fetch-depth: 0 before MergeTrust."
+          exit 1
+        fi
+
+        result="$RUNNER_TEMP/mergetrust-result.json"
+        rm -f "$result"
+        args=(check --repo . --base "$base" --head "$HEAD_SHA" --claim="$CLAIM" --json "$result")
+        add() { if [ -n "$2" ]; then args+=("$1=$2"); fi; }
+        add --provider "$PROVIDER"
+        add --model "$MODEL"
+        add --reviewer "$REVIEWER"
+        add --reviewer-model "$REVIEWER_MODEL"
+        add --test-project "$TEST_PROJECT"
+        add --max-cost "$MAX_COST"
+
+        # GitHub obeys lines such as "::error::" in the log. The output holds text of the pull request, so turn that off.
+        token="mergetrust-$(openssl rand -hex 16)"
+        echo "::stop-commands::$token"
+        code=0
+        "$RUNNER_TEMP/mergetrust/node_modules/.bin/mergetrust" "${args[@]}" || code=$?
+        echo
+        echo "::$token::"
+
+        # A verdict never fails this step. Without a result file, the check did not even start.
+        if [ ! -f "$result" ]; then
+          echo "::error::MergeTrust could not start (exit code $code). The log of this step says why."
+          exit 1
+        fi
+
+    # Only this step gets the GitHub token. The step above runs the pull request's code.
+    - id: comment
+      if: steps.guard.outputs.run == 'true'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: node "$GITHUB_ACTION_PATH/src/action/comment.ts" "$RUNNER_TEMP/mergetrust-result.json"
