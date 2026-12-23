@@ -140,6 +140,10 @@ program
 
       // A new test needs both versions to build, so an AI call would be wasted money.
       if (!baseBuild.built || !headBuild.built) {
+        const missingSdks = [...new Set([baseBuild.missingSdk, headBuild.missingSdk].filter((sdk) => sdk !== undefined))];
+        if (missingSdks.length > 0) {
+          return couldNotTest(`Install .NET SDK ${missingSdks.join(" and ")} first: https://dotnet.microsoft.com/download/dotnet`);
+        }
         return couldNotTest("Base and head must both build first.");
       }
       if ("reason" in collected) {

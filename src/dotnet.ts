@@ -13,6 +13,7 @@ export interface BuildResult {
   built: boolean; // false when `dotnet build` failed
   seconds: number;
   output: string; // the last lines of the build output when it failed, otherwise empty
+  missingSdk?: string; // the version of the .NET SDK that global.json asks for, when it is not installed
 }
 
 // The result of running one chosen test on one version of the code.
@@ -31,13 +32,22 @@ const TAIL_LINES = 30;
 // so the cleanup could not delete it.
 const COMMON_ARGS = ["--nologo", "--disable-build-servers"];
 
+// NuGet warns about packages with a known security problem. New problems are found all the time, so a project
+// that treats warnings as errors can stop building without any change. That says nothing about the claim.
+const BUILD_ARGS = [...COMMON_ARGS, "-p:NuGetAudit=false"];
+
 // Builds the code in `dir`, without running any tests.
 // A failed build is a normal result. Only a timeout counts as an error.
 export async function buildCode(dir: string, timeoutSeconds: number): Promise<BuildResult> {
   const { dotnet, elapsed } = startTimeLimit(dir, timeoutSeconds);
-  const build = await dotnet(["build", ...COMMON_ARGS]);
+  const build = await dotnet(["build", ...BUILD_ARGS]);
   const built = build.exitCode === 0;
-  return { built, seconds: elapsed(), output: built ? "" : tail(build.output) };
+  return {
+    built,
+    seconds: elapsed(),
+    output: built ? "" : tail(build.output),
+    missingSdk: built ? undefined : findMissingSdk(build.output),
+  };
 }
 
 // Builds one project, with extra environment variables.
@@ -48,9 +58,15 @@ export async function buildProject(
   timeoutSeconds: number,
 ): Promise<BuildResult> {
   const { dotnet, elapsed } = startTimeLimit(dir, timeoutSeconds);
-  const build = await dotnet(["build", projectPath, ...COMMON_ARGS], { env });
+  const build = await dotnet(["build", projectPath, ...BUILD_ARGS], { env });
   const built = build.exitCode === 0;
   return { built, seconds: elapsed(), output: built ? "" : tail(build.output) };
+}
+
+// dotnet refuses every command when the SDK that global.json asks for is not installed.
+function findMissingSdk(output: string): string | undefined {
+  if (!output.includes("A compatible .NET SDK was not found")) return undefined;
+  return output.match(/^Requested SDK version: (\S+)/m)?.[1];
 }
 
 // Asks MSBuild for the final value of some properties of a project. Undefined when it cannot tell.
@@ -111,7 +127,7 @@ async function buildAndRunSingleTest(
 ): Promise<SingleTestRun> {
   const { dotnet } = startTimeLimit(dir, timeoutSeconds);
 
-  const build = await dotnet(["build", project.path, ...COMMON_ARGS], { env: project.buildEnv });
+  const build = await dotnet(["build", project.path, ...BUILD_ARGS], { env: project.buildEnv });
   if (build.exitCode !== 0) return { result: "did not build", details: tail(build.output) };
 
   const testArgs = [
@@ -203,7 +219,15 @@ function runWithTimeout(
     const child = spawn(command, args, {
       cwd,
       // The code under test runs with these variables, so it must not get any API key.
-      env: { ...process.env, ...extraEnv, ...NO_API_KEYS, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
+      env: {
+        // Tests for a .NET version that is not installed run on the next newer one, instead of not at all.
+        DOTNET_ROLL_FORWARD: "Major",
+        ...process.env,
+        ...extraEnv,
+        ...NO_API_KEYS,
+        DOTNET_NOLOGO: "1",
+        DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+      },
       // On Linux and macOS, a separate process group lets us stop dotnet and everything it started.
       detached: process.platform !== "win32",
     });
