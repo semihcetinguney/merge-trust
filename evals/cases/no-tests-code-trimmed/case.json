@@ -1,0 +1,6 @@
+{
+  "claim": "Spaces before and after a gift code are ignored",
+  "expected": "proven",
+  "why": "Real fix. The old code compares the code with its spaces. CodeParser is internal, and the shop has no tests at all.",
+  "tests": "none"
+}

@@ -15,10 +15,23 @@ export interface ChangeContext {
   baseFiles: SourceFile[]; // the changed C# files, as they were before the change
   testProject: SourceFile; // the .csproj the new test will belong to
   exampleTest: SourceFile | undefined; // an existing test, to copy the style from
+  // Only when the test project is MergeTrust's own: the repository's test projects that it can use.
+  ownProject?: { helperProjects: string[] };
 }
 
-// Either the context, or the reason why no test can be written.
-export type ContextResult = { context: ChangeContext } | { reason: string };
+// Projects of the repository that MergeTrust's own test project needs.
+export interface ProjectReferences {
+  codeProjects: string[]; // the changed code
+  helperProjects: string[]; // NUnit, MSTest and other test projects for that code, which can have useful helpers
+}
+
+// The new test goes into a project of the repository, or into our own when no xUnit project fits.
+export type TestProjectChoice = { existing: SourceFile } | { own: ProjectReferences };
+
+// Either the context and the test project, or the reason why no test can be written.
+export type ContextResult =
+  | { context: Omit<ChangeContext, "testProject" | "ownProject">; testProject: TestProjectChoice }
+  | { reason: string };
 
 interface Project extends SourceFile {
   references: string[]; // paths of the projects it uses
@@ -56,19 +69,25 @@ export async function collectContext(
     }
   }
 
-  const context: ChangeContext = {
+  const testProject: TestProjectChoice =
+    "own" in choice ? choice : { existing: { path: choice.existing.path, text: choice.existing.text } };
+  const exampleTest =
+    "own" in choice
+      ? await findExampleTest(base.dir, choice.own.helperProjects, OTHER_TEST, changed)
+      : await findExampleTest(base.dir, [choice.existing.path], XUNIT_TEST, changed);
+
+  const context = {
     diff: await git(base.dir, ["diff", "--no-ext-diff", "--no-color", base.sha, head.sha, "--", ...SENT_FILES]),
     baseFiles,
-    testProject: { path: choice.project.path, text: choice.project.text },
-    exampleTest: await findExampleTest(base.dir, choice.project, changed),
+    exampleTest,
   };
 
-  const files = [...context.baseFiles, context.testProject, ...(context.exampleTest ? [context.exampleTest] : [])];
+  const files = [...context.baseFiles, ...("existing" in testProject ? [testProject.existing] : []), ...(context.exampleTest ? [context.exampleTest] : [])];
   const size = files.reduce((total, file) => total + file.text.length, context.diff.length);
   if (size > MAX_CHARACTERS) {
     return { reason: `the change is too large to send (${size} characters, the limit is ${MAX_CHARACTERS}).` };
   }
-  return { context };
+  return { context, testProject };
 }
 
 function chooseTestProject(
@@ -76,37 +95,41 @@ function chooseTestProject(
   changed: string[],
   repo: string,
   option: string | undefined,
-): { project: Project } | { reason: string } {
+): { existing: Project } | { own: ProjectReferences } | { reason: string } {
+  let chosenHelper: Project | undefined;
   if (option !== undefined) {
     const project = findProject(projects, repo, option);
     if (!project) {
       throw new Error(`--test-project "${option}" is not a project that exists in both base and head.${list(projects)}`);
     }
-    return { project };
+    // A project without a known framework may get xUnit from a shared file, so the user is trusted.
+    if (usesXunit(project) || !usesOtherFramework(project)) return { existing: project };
+    chosenHelper = project;
   }
 
-  const testProjects = projects.filter(usesXunit);
-  if (testProjects.length === 0) return { reason: "no xUnit test project found." };
-
+  const testProjects = projects.filter(isTestProject);
   const changedProjects = new Set(
-    changed.map((path) => ownerOf(projects, path)).filter((p) => p !== undefined && !testProjects.includes(p)),
+    changed.map((path) => ownerOf(projects, path)).filter((p) => p !== undefined).filter((p) => !testProjects.includes(p)),
   );
   if (changedProjects.size === 0) {
     return { reason: "the change touches no C# code outside the test projects." };
   }
 
-  // Prefer test projects that name the changed project themselves.
-  // Otherwise accept those that reach it through another project.
-  const direct = testProjects.filter((test) => directReferences(projects, test).some((p) => changedProjects.has(p)));
-  const matches = direct.length > 0 ? direct : testProjects.filter((test) => reaches(projects, test, changedProjects));
-  if (matches.length === 1) return { project: matches[0] };
+  const matches = chosenHelper ? [] : testsOf(projects, testProjects.filter(usesXunit), changedProjects);
+  if (matches.length === 1) return { existing: matches[0] };
+  if (matches.length > 1) {
+    return { reason: `more than one test project references the changed code. Choose one with --test-project.${list(matches)}` };
+  }
 
-  return {
-    reason:
-      matches.length === 0
-        ? `no test project references the changed code. Choose one with --test-project.${list(testProjects)}`
-        : `more than one test project references the changed code. Choose one with --test-project.${list(matches)}`,
-  };
+  const helpers = chosenHelper ? [chosenHelper] : testsOf(projects, testProjects, changedProjects);
+  return { own: { codeProjects: [...changedProjects].map((p) => p.path), helperProjects: helpers.map((p) => p.path) } };
+}
+
+// Prefers test projects that name the changed project themselves.
+// Otherwise accepts those that reach it through another project.
+function testsOf(projects: Project[], testProjects: Project[], changedProjects: Set<Project>): Project[] {
+  const direct = testProjects.filter((test) => directReferences(projects, test).some((p) => changedProjects.has(p)));
+  return direct.length > 0 ? direct : testProjects.filter((test) => reaches(projects, test, changedProjects));
 }
 
 // Accepts a .csproj file or its folder, as a full path or relative to the repository.
@@ -118,6 +141,15 @@ function findProject(projects: Project[], repo: string, option: string): Project
 
 function usesXunit(project: Project): boolean {
   return /<PackageReference\s[^>]*Include="xunit(\.v3[^"]*|\.core)?"/i.test(project.text);
+}
+
+function usesOtherFramework(project: Project): boolean {
+  return /<PackageReference\s[^>]*Include="(NUnit|MSTest(\.TestFramework)?|TUnit)"|\bSdk="MSTest\.Sdk\b/i.test(project.text);
+}
+
+function isTestProject(project: Project): boolean {
+  const hasTestSdk = /<PackageReference\s[^>]*Include="Microsoft\.NET\.Test\.Sdk"/i.test(project.text);
+  return hasTestSdk || usesXunit(project) || usesOtherFramework(project);
 }
 
 // The project in the nearest folder above the file.
@@ -132,7 +164,7 @@ function directReferences(projects: Project[], project: Project): Project[] {
   return projects.filter((p) => project.references.some((path) => samePath(path, p.path)));
 }
 
-function reaches(projects: Project[], start: Project, targets: Set<Project | undefined>): boolean {
+function reaches(projects: Project[], start: Project, targets: Set<Project>): boolean {
   const seen = new Set([start]);
   // Projects added to a Set while looping over it are visited too.
   for (const project of seen) {
@@ -141,13 +173,19 @@ function reaches(projects: Project[], start: Project, targets: Set<Project | und
   return [...seen].some((project) => targets.has(project));
 }
 
+// How a test method is marked in xUnit, and in NUnit, MSTest and TUnit.
+const XUNIT_TEST = /\[(Fact|Theory)\b/;
+const OTHER_TEST = /\[(Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)\b/;
+
 // Prefers the tests of a changed file, such as CartTests.cs for Cart.cs.
-async function findExampleTest(dir: string, project: Project, changed: string[]): Promise<SourceFile | undefined> {
-  const paths = await listFiles(join(dir, posix.dirname(project.path)), ["ls-files", "-z", "--full-name", "--", "*.cs"]);
+async function findExampleTest(dir: string, projectPaths: string[], testMark: RegExp, changed: string[]): Promise<SourceFile | undefined> {
   const tests: SourceFile[] = [];
-  for (const path of paths) {
-    const file = await readSource(dir, path);
-    if (/\[(Fact|Theory)\b/.test(file.text)) tests.push(file);
+  for (const projectPath of projectPaths) {
+    const paths = await listFiles(join(dir, posix.dirname(projectPath)), ["ls-files", "-z", "--full-name", "--", "*.cs"]);
+    for (const path of paths) {
+      const file = await readSource(dir, path);
+      if (testMark.test(file.text)) tests.push(file);
+    }
   }
 
   const testNames = changed.map((path) => `${posix.basename(path, ".cs")}Tests.cs`);

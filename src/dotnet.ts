@@ -40,18 +40,62 @@ export async function buildCode(dir: string, timeoutSeconds: number): Promise<Bu
   return { built, seconds: elapsed(), output: built ? "" : tail(build.output) };
 }
 
+// Builds one project, with extra environment variables.
+export async function buildProject(
+  dir: string,
+  projectPath: string,
+  env: Record<string, string>,
+  timeoutSeconds: number,
+): Promise<BuildResult> {
+  const { dotnet, elapsed } = startTimeLimit(dir, timeoutSeconds);
+  const build = await dotnet(["build", projectPath, ...COMMON_ARGS], { env });
+  const built = build.exitCode === 0;
+  return { built, seconds: elapsed(), output: built ? "" : tail(build.output) };
+}
+
+// Asks MSBuild for the final value of some properties of a project. Undefined when it cannot tell.
+export async function readProperties<Name extends string>(
+  dir: string,
+  projectPath: string,
+  names: Name[],
+  timeoutSeconds: number,
+): Promise<Record<Name, string> | undefined> {
+  const { dotnet } = startTimeLimit(dir, timeoutSeconds);
+  const { exitCode, output } = await dotnet(["msbuild", projectPath, "-nologo", ...names.map((name) => `-getProperty:${name}`)]);
+  if (exitCode !== 0) return undefined;
+  try {
+    // With more than one property the output is JSON. A warning can come before or after it.
+    return JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1)).Properties;
+  } catch {
+    return undefined;
+  }
+}
+
+// The version of the .NET SDK that is used in `dir`, such as 11.0.101.
+export async function sdkVersion(dir: string, timeoutSeconds: number): Promise<string> {
+  const { dotnet } = startTimeLimit(dir, timeoutSeconds);
+  return (await dotnet(["--version"])).output.trim();
+}
+
+// Where the test project is, and what it needs.
+export interface TestLocation {
+  path: string; // of the .csproj file, relative to the checkout or a full path
+  buildEnv?: Record<string, string>; // extra environment variables for the build
+  testDir?: string; // the folder to run `dotnet test` in, when that is not the checkout
+}
+
 // Builds one test project in `dir` and runs only the test called `testName` (Class.Method).
 // `resultsDir` must be a new folder, so that no older report is read.
 // A timeout is a normal result here, because the new test itself may never finish.
 export async function runSingleTest(
   dir: string,
-  projectPath: string,
+  project: TestLocation,
   testName: string,
   resultsDir: string,
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
   try {
-    return await buildAndRunSingleTest(dir, projectPath, testName, resultsDir, timeoutSeconds);
+    return await buildAndRunSingleTest(dir, project, testName, resultsDir, timeoutSeconds);
   } catch (error) {
     if (error instanceof TimeLimitError) return { result: "timed out", details: error.message };
     throw error;
@@ -60,26 +104,27 @@ export async function runSingleTest(
 
 async function buildAndRunSingleTest(
   dir: string,
-  projectPath: string,
+  project: TestLocation,
   testName: string,
   resultsDir: string,
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
   const { dotnet } = startTimeLimit(dir, timeoutSeconds);
 
-  const build = await dotnet(["build", projectPath, ...COMMON_ARGS]);
+  const build = await dotnet(["build", project.path, ...COMMON_ARGS], { env: project.buildEnv });
   if (build.exitCode !== 0) return { result: "did not build", details: tail(build.output) };
 
-  const test = await dotnet([
+  const testArgs = [
     "test",
-    projectPath,
+    project.path,
     "--no-build",
     ...COMMON_ARGS,
     // ~ means "contains", because the full name starts with a namespace we do not know.
     "--filter",
     `FullyQualifiedName~${testName}`,
     ...trxArgs(resultsDir),
-  ]);
+  ];
+  const test = await dotnet(testArgs, { cwd: project.testDir });
 
   // A project for several .NET versions reports the test once for each version.
   const tests = await readTrxReports(resultsDir);
@@ -101,9 +146,9 @@ function startTimeLimit(dir: string, timeoutSeconds: number) {
   const started = Date.now();
   const elapsed = () => (Date.now() - started) / 1000;
 
-  const dotnet = async (args: string[]) => {
+  const dotnet = async (args: string[], { cwd = dir, env = {} }: { cwd?: string; env?: Record<string, string> } = {}) => {
     const remainingMs = Math.max(1, (timeoutSeconds - elapsed()) * 1000);
-    const result = await runWithTimeout("dotnet", args, dir, remainingMs);
+    const result = await runWithTimeout("dotnet", args, cwd, env, remainingMs);
     if (result.timedOut) {
       throw new TimeLimitError(
         `This took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
@@ -142,13 +187,14 @@ function runWithTimeout(
   command: string,
   args: string[],
   cwd: string,
+  extraEnv: Record<string, string>,
   timeoutMs: number,
 ): Promise<{ timedOut: boolean; exitCode: number | null; output: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       // The code under test runs with these variables, so it must not get any API key.
-      env: { ...process.env, ...NO_API_KEYS, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
+      env: { ...process.env, ...extraEnv, ...NO_API_KEYS, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
       // On Linux and macOS, a separate process group lets us stop dotnet and everything it started.
       detached: process.platform !== "win32",
     });

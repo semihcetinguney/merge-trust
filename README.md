@@ -2,7 +2,7 @@
 
 MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
 
-It is a command-line tool for .NET projects with xUnit tests, written in TypeScript.
+It is a command-line tool for .NET projects, written in TypeScript. The project can have xUnit, NUnit or MSTest tests, or no tests at all.
 
 ## Why
 
@@ -27,7 +27,7 @@ Base failure:
 Verdict: proven. The test fails on base and passes on head.
 ```
 
-This output is shortened. *Base* is the code before the change, and *head* is the code after it.
+This output is shortened. _Base_ is the code before the change, and _head_ is the code after it.
 
 ## How it works
 
@@ -37,15 +37,27 @@ This output is shortened. *Base* is the code before the change, and *head* is th
 4. Run that test on both versions. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
 5. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
 
+### Projects without xUnit tests
+
+The new test is always an xUnit test. If no xUnit project covers the changed code, MergeTrust adds its own xUnit project next to both temporary copies:
+
+- It is the same for base and head, and no file of your project is edited.
+- It can use internal types, and the helpers in your NUnit or MSTest project if that builds together with xUnit.
+- The first time, `dotnet` may download the xUnit packages from NuGet.
+- If it does not build, the verdict is `couldn't test`, and nothing is sent to the AI.
+- It does not support code that only targets .NET Framework, such as `net48`, or a mobile platform.
+
+### What decides the verdict
+
 The AI does not decide whether the test passed. That comes from running it.
 
 MergeTrust does not run your existing tests, because most projects already do that in their CI pipeline. So it does not tell you whether the change broke something else.
 
-| Verdict | Meaning | Exit code |
-| --- | --- | --- |
-| `proven` | The test fails on base and passes on head, and the reviewer, if used, agrees. | 0 |
-| `not proven` | The test gives any other pass or fail result, or the reviewer rejects it. | 1 |
-| `couldn't test` | No usable test was possible, or something went wrong. | 2 |
+| Verdict         | Meaning                                                                       | Exit code |
+| --------------- | ----------------------------------------------------------------------------- | --------- |
+| `proven`        | The test fails on base and passes on head, and the reviewer, if used, agrees. | 0         |
+| `not proven`    | The test gives any other pass or fail result, or the reviewer rejects it.     | 1         |
+| `couldn't test` | No usable test was possible, or something went wrong.                         | 2         |
 
 ## Results
 
@@ -54,24 +66,14 @@ The question that matters most: **how often does MergeTrust call a fake fix "pro
 I ran 12 small cases with a known answer: 5 real fixes, 6 fake fixes, and 1 claim that a test cannot prove. Each model wrote the tests in 3 runs, so each one saw every fake fix 3 times. Claude Opus 5.6 was the reviewer every time.
 
 | Model that writes the test | Fake fixes called "proven", no reviewer | Fake fixes called "proven", with reviewer | Real fixes missed | Right verdicts, with reviewer | Cost of writing, per run | Cost with review, per run |
-| --- | --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.6 | **0 of 18** | **0 of 18** | 0 of 15 | 36 of 36 | $0.180 | $0.221 |
-| Claude Sonnet 5.6 | **0 of 18** | **0 of 18** | 0 of 15 | 36 of 36 | $0.101 | $0.142 |
-| Claude Haiku 5.5 | **2 of 18** | **0 of 18** | 0 of 15 | 36 of 36 | $0.007 | $0.056 |
+| -------------------------- | --------------------------------------- | ----------------------------------------- | ----------------- | ----------------------------- | ------------------------ | ------------------------- |
+| Claude Opus 5.6            | **0 of 18**                             | **0 of 18**                               | 0 of 15           | 36 of 36                      | $0.180                   | $0.221                    |
+| Claude Sonnet 5.6          | **0 of 18**                             | **0 of 18**                               | 0 of 15           | 36 of 36                      | $0.101                   | $0.142                    |
+| Claude Haiku 5.5           | **2 of 18**                             | **0 of 18**                               | 0 of 15           | 36 of 36                      | $0.007                   | $0.056                    |
 
 Run on 2026-12-22. The counts add up all 3 runs. Costs are the average for one run of all 12 cases, in US dollars, at the API prices of that day.
 
 **The mistake.** Haiku made the same mistake in 2 of its 3 runs. The claim was "Coupon codes work in upper and lower case, for example save10", but the fake fix only added `save10`. Haiku tested only `save10`, so its test passed on head. The reviewer rejected the test both times, because `save20` still fails in lower case.
-
-**The reviewer on its own.** In a separate run on the same day, Opus 5.6 judged 8 hand-written tests. It approved 0 of 3 weak tests and rejected 0 of 5 correct ones, for about $0.06. That command prints its result and saves no file.
-
-### Which models to choose
-
-MergeTrust has no default: you always choose the provider and the model, because your code is sent to that company. From the results above, I would choose Claude Sonnet 5.6 to write the test and Claude Opus 5.6 to review it:
-
-- **Sonnet writes**, because it made no more mistakes than Opus here, and writing cost 44% less.
-- **Opus reviews**, because it is the only model I have measured as a reviewer.
-- **Haiku needs a reviewer.** It is by far the cheapest, but without a reviewer it called a fake fix "proven" in 2 of its 3 runs.
 
 ### What these numbers do not show
 
@@ -81,7 +83,7 @@ MergeTrust has no default: you always choose the provider and the model, because
 - The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
 - No OpenAI or Gemini model has been measured. Support for both is built, but tested only against a fake API.
 
-The cases are in [`evals/cases`](evals/cases). The result files hold every generated test and review:
+The cases are in [`evals/cases`](evals/cases). Four newer ones, for shops with NUnit, MSTest or no tests, are not part of these results: `nunit-tax-rounding`, `mstest-stock-below-zero`, `no-tests-code-trimmed` and `no-tests-trim-one-side`. The result files hold every generated test and review:
 
 - Opus: [run 1](evals/results/2026-12-22T16-04-10_claude-opus-5-6.json), [run 2](evals/results/2026-12-22T16-33-41_claude-opus-5-6.json), [run 3](evals/results/2026-12-22T16-37-58_claude-opus-5-6.json)
 - Sonnet: [run 1](evals/results/2026-12-22T16-24-27_claude-sonnet-5-6.json), [run 2](evals/results/2026-12-22T16-33-41_claude-sonnet-5-6.json), [run 3](evals/results/2026-12-22T16-35-41_claude-sonnet-5-6.json)
@@ -122,29 +124,20 @@ MergeTrust downloads the pull request into a temporary folder and removes it aft
 
 Useful options:
 
-| Option | What it does |
-| --- | --- |
-| `--pr <url>` | Checks a pull request, instead of `--repo`, `--base` and `--head`. |
-| `--dry-run` | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run. |
-| `--provider <name>` | Chooses who writes the test: `anthropic`, `openai` or `gemini`. Required, unless you use `--test-file`. |
-| `--model <id>` | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
-| `--reviewer <name>` | Adds the review: `anthropic`, `openai` or `gemini`. Off by default. It can be another provider than the one that writes. |
-| `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`. |
-| `--test-file <path>` | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`. |
-| `--json <path>` | Also saves the verdict, the tests and the cost in a file. |
+| Option                  | What it does                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
+| `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run.                                             |
+| `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai` or `gemini`. Required, unless you use `--test-file`.                                        |
+| `--model <id>`          | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
+| `--reviewer <name>`     | Adds the review: `anthropic`, `openai` or `gemini`. Off by default. It can be another provider than the one that writes.                       |
+| `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
+| `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
+| `--json <path>`         | Also saves the verdict, the tests and the cost in a file.                                                                                      |
 
 `node dist/cli.js check --help` lists all of them.
 
 **Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
-
-### Gemini with a free key
-
-Google lets you use some Gemini models for free, such as `gemini-helium`. Others, such as `gemini-4-carbon`, need a paid key. With a free key:
-
-- **Do not send confidential code.** Google may use what you send to improve its products, and people may read it. See the [Gemini API terms](https://aistudio.google.com/docs/terms).
-- **Check whether you may use it.** The same terms allow only the paid service for apps that are offered to users in the European Economic Area, Switzerland or the United Kingdom.
-- **The cost shown is too high.** MergeTrust cannot see that a key is free, so it shows the paid price. The cost limit of the evals uses that price too.
-- **You can reach the rate limit sooner**, mostly with the evals, which run several cases at once.
 
 ## Run the evals yourself
 

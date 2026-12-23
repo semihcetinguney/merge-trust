@@ -1,0 +1,6 @@
+{
+  "claim": "Tax is rounded half up to whole cents, so 0.125 becomes 0.13",
+  "expected": "proven",
+  "why": "Real fix. The old code rounds half to even, which gives 0.12. TaxCalculator is internal, and the shop has only NUnit tests.",
+  "tests": "nunit"
+}

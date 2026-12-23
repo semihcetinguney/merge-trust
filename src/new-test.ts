@@ -1,10 +1,17 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { runSingleTest, type SingleTestRun } from "./dotnet.js";
+import { dirname, join, resolve } from "node:path";
+import type { SourceFile } from "./context.js";
+import { runSingleTest, type SingleTestRun, type TestLocation } from "./dotnet.js";
 import type { TestProposal } from "./test-writer.js";
 import type { Checkout } from "./worktrees.js";
 
 export type NewTest = NonNullable<TestProposal["test"]>;
+
+// The project that the new test is added to: one of the repository, or our own.
+export interface TestProject {
+  file: SourceFile; // as shown to the AI
+  locate(checkout: Checkout): TestLocation;
+}
 
 // Chosen here and not by the AI, so its answer cannot decide where a file is written.
 const FILE_NAME = "MergeTrustGeneratedTest.cs";
@@ -48,12 +55,13 @@ export function newTestName(test: NewTest): string {
 // The file is removed afterwards, to make room for the next try.
 export async function runNewTest(
   checkout: Checkout,
-  projectPath: string,
+  project: TestProject,
   test: NewTest,
   tryNumber: number,
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
-  const file = join(checkout.dir, dirname(projectPath), FILE_NAME);
+  const location = project.locate(checkout);
+  const file = join(dirname(resolve(checkout.dir, location.path)), FILE_NAME);
   try {
     await writeFile(file, test.code, { flag: "wx" }); // wx: fail when the file already exists
   } catch (error) {
@@ -63,7 +71,7 @@ export async function runNewTest(
   // A new folder for every try, so that a result of an earlier test is never read again.
   const resultsDir = join(checkout.dir, "..", `${checkout.name}-new-test-results-${tryNumber}`);
   try {
-    return await runSingleTest(checkout.dir, projectPath, newTestName(test), resultsDir, timeoutSeconds);
+    return await runSingleTest(checkout.dir, location, newTestName(test), resultsDir, timeoutSeconds);
   } finally {
     await rm(file, { force: true });
   }

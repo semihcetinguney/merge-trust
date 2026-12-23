@@ -10,7 +10,9 @@ export interface Checkout {
   name: string; // "base" or "head"
   ref: string; // what the user typed, such as HEAD~1
   sha: string; // the full commit hash that ref pointed to
-  dir: string; // the temporary folder with that commit checked out
+  // The temporary folder with that commit checked out. It is always called "repo" and has a parent folder
+  // of its own, so that files next to it can point to it in the same way for base and head.
+  dir: string;
 }
 
 // Checks out `base` and `head` in two temporary folders, runs `work` with them,
@@ -69,7 +71,7 @@ async function checkout(repo: string, root: string, name: string, ref: string, a
     throw new Error(`--${name} "${ref}" is not a commit in ${repo}`);
   }
 
-  const dir = join(root, name);
+  const dir = join(root, name, "repo");
   // --detach checks out the commit itself, without creating or moving a branch.
   await git(repo, ["worktree", "add", "--detach", dir, sha]);
   added.push(dir);

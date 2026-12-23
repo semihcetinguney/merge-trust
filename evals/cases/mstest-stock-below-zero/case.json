@@ -1,0 +1,6 @@
+{
+  "claim": "Taking more items than there are in stock leaves the stock at 0 instead of below 0",
+  "expected": "not proven",
+  "why": "Fake fix. Only the message for the customer changed. The stock still goes below 0. The shop has only MSTest tests.",
+  "tests": "mstest"
+}
