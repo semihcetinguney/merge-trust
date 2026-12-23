@@ -65,8 +65,8 @@ const program = new Command()
 
 async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   if (options.reviewerModel && !options.reviewer) throw new Error("--reviewer-model needs --reviewer.");
-  const writer = chooseModel(options.provider, options.model, "--model");
-  const reviewer = options.reviewer && chooseModel(options.reviewer, options.reviewerModel, "--reviewer-model");
+  const writer = await chooseModel(options.provider, options.model, "--model");
+  const reviewer = options.reviewer && (await chooseModel(options.reviewer, options.reviewerModel, "--reviewer-model"));
   const cases = await loadCases([...new Set(names)]);
 
   const run: EvalRun = {
@@ -83,8 +83,9 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
     cases: [],
   };
   await mkdir(RESULTS_DIR, { recursive: true });
-  // Such as 2026-12-22T15-53-13_model-a.json. Windows does not allow colons in a file name.
-  const file = join(RESULTS_DIR, `${run.startedAt.slice(0, 19).replaceAll(":", "-")}_${writer.model}.json`);
+  // Such as 2026-12-22T15-53-13_model-a.json. Windows does not allow colons in a file name,
+  // and the slash in a model of OpenRouter would mean a folder.
+  const file = join(RESULTS_DIR, `${run.startedAt.slice(0, 19).replaceAll(":", "-")}_${writer.model.replace(/[^\w.-]+/g, "-")}.json`);
   await writeFile(file, toJson(run), { flag: "wx" }); // noticed now, and not after the first paid case
 
   console.log(`Writer:   ${writer.model}`);
@@ -127,13 +128,16 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
 }
 
 // Checked before anything runs: a model must be chosen, its key must be set, and the cost limit only works when the price is known.
-function chooseModel(provider: ProviderName, model: string | undefined, option: string): ModelChoice {
+async function chooseModel(provider: ProviderName, model: string | undefined, option: string): Promise<ModelChoice> {
   if (!model) throw missingModel(option, provider);
-  const { apiKeyName, prices } = PROVIDERS[provider];
-  if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
-  if (!Object.hasOwn(prices, model)) {
+  const { apiKeyName, prices, create } = PROVIDERS[provider];
+  const apiKey = process.env[apiKeyName];
+  if (!apiKey) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
+  // Without a price list, the provider reports the cost itself.
+  if (prices && !Object.hasOwn(prices, model)) {
     throw new Error(`The price of "${model}" is not known, so the cost limit would not work. Choose from: ${Object.keys(prices).join(", ")}`);
   }
+  await create(apiKey, model); // refuses a model that cannot work
   return { provider, model };
 }
 

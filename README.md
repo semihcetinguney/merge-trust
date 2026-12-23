@@ -81,7 +81,7 @@ Run on 2026-12-22. The counts add up all 3 runs. Costs are the average for one r
 - The 18 fake fixes are 6 different ones, each checked 3 times. Repeating them shows how steady a model is, not how it does on other code.
 - Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
 - The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
-- No OpenAI or Gemini model has been measured. Support for both is built, but tested only against a fake API.
+- No OpenAI or Gemini model has been measured, and no model through OpenRouter.
 
 The cases are in [`evals/cases`](evals/cases). Four newer ones, for shops with NUnit, MSTest or no tests, are not part of these results: `nunit-tax-rounding`, `mstest-stock-below-zero`, `no-tests-code-trimmed` and `no-tests-trim-one-side`. The result files hold every generated test and review:
 
@@ -91,7 +91,7 @@ The cases are in [`evals/cases`](evals/cases). Four newer ones, for shops with N
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com) or [Google](https://aistudio.google.com). MergeTrust is not on npm yet, so run it from a copy of this repository:
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). MergeTrust is not on npm yet, so run it from a copy of this repository:
 
 ```
 git clone https://github.com/semihcetinguney/merge-trust.git
@@ -106,6 +106,7 @@ Create a file called `.env` in this folder with the key of each provider you wan
 ANTHROPIC_API_KEY=your-key
 OPENAI_API_KEY=your-key
 GEMINI_API_KEY=your-key
+OPENROUTER_API_KEY=your-key
 ```
 
 Then check a change:
@@ -128,9 +129,9 @@ Useful options:
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
 | `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run.                                             |
-| `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai` or `gemini`. Required, unless you use `--test-file`.                                        |
+| `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai`, `gemini` or `openrouter`. Required, unless you use `--test-file`.                          |
 | `--model <id>`          | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
-| `--reviewer <name>`     | Adds the review: `anthropic`, `openai` or `gemini`. Off by default. It can be another provider than the one that writes.                       |
+| `--reviewer <name>`     | Adds the review: `anthropic`, `openai`, `gemini` or `openrouter`. Off by default. It can be another provider than the one that writes.         |
 | `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
 | `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
 | `--json <path>`         | Also saves the verdict, the tests and the cost in a file.                                                                                      |
@@ -138,6 +139,20 @@ Useful options:
 `node dist/cli.js check --help` lists all of them.
 
 **Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
+
+### Models through OpenRouter
+
+With `--provider openrouter`, one key gives you models of many companies:
+
+```
+node --env-file=.env dist/cli.js check --repo ../my-shop --base main --head my-fix --claim "The discount is applied only once to the cart total" --provider openrouter --model anthropic/claude-sonnet-5.6
+```
+
+- Choose a model from [this list](https://openrouter.ai/models?supported_parameters=structured_outputs). MergeTrust needs answers in a fixed structure, and refuses a model that does not support that.
+- The cost shown is what OpenRouter reports.
+- Model names that end in `:free` cost nothing, but have a daily limit.
+- Your code goes to OpenRouter and to the company that runs the model. In your [privacy settings](https://openrouter.ai/settings/privacy) you can block companies that train on it.
+- A weaker model can be fooled by a fake fix, as Haiku was in the results above.
 
 ## Run the evals yourself
 
