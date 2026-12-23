@@ -172,8 +172,7 @@ mergetrust check --repo . --base main --head my-fix --claim "The discount is app
 MergeTrust is also a GitHub Action. It checks a pull request in your own .NET repository and posts the verdict as a comment. After a new push, it updates that comment.
 
 1. In your repository, open **Settings > Secrets and variables > Actions** and add your API key as a secret, such as `ANTHROPIC_API_KEY`.
-2. Create a label called `bugfix`.
-3. Add this file as `.github/workflows/mergetrust.yml`:
+2. Add this file as `.github/workflows/mergetrust.yml`:
 
 ```yaml
 name: MergeTrust
@@ -188,8 +187,8 @@ permissions:
 
 jobs:
   check:
-    # Only pull requests with the "bugfix" label, and not again when another label is added.
-    if: contains(github.event.pull_request.labels.*.name, 'bugfix') && (github.event.action != 'labeled' || github.event.label.name == 'bugfix')
+    # Only pull requests with the "bug" label, and not again when another label is added.
+    if: contains(github.event.pull_request.labels.*.name, 'bug') && (github.event.action != 'labeled' || github.event.label.name == 'bug')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency: # a new push replaces a check that is still busy
@@ -213,7 +212,7 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Then add the `bugfix` label to a pull request. Its title is the claim, so write what the change does, such as "The discount is applied only once to the cart total".
+Then add the `bug` label to a pull request. GitHub creates this label in every new repository. The title of the pull request is the claim, so write what the change does, such as "The discount is applied only once to the cart total".
 
 - **It costs money.** Every push to a pull request with the label is a new check. A title like "Update packages" cannot be tested, so give the label only to changes with a clear claim.
 - **It warns, and does not block.** The step also succeeds when the verdict is `not proven` or `couldn't test`. It fails only when the check could not start or the comment could not be posted. To decide yourself, give the step an `id` and read its `verdict` output.
