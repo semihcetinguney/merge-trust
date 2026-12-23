@@ -1,6 +1,6 @@
 {
   "name": "merge-trust",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Checks whether a .NET code change does what it claims, with an AI-written test that must fail on the old code and pass on the new code.",
   "scripts": {
     "build": "tsc",
