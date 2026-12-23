@@ -96,12 +96,7 @@ Run on 2026-12-23, with Claude Opus 5.6 as the reviewer. This is a single run, s
 - Only Sonnet has run the four newer cases, and only once.
 - No OpenAI or Gemini model has been measured, and no model through OpenRouter.
 
-The cases are in [`evals/cases`](evals/cases). The result files hold every generated test and review:
-
-- Opus: [run 1](evals/results/2026-12-22T16-04-10_claude-opus-5-6.json), [run 2](evals/results/2026-12-22T16-33-41_claude-opus-5-6.json), [run 3](evals/results/2026-12-22T16-37-58_claude-opus-5-6.json)
-- Sonnet: [run 1](evals/results/2026-12-22T16-24-27_claude-sonnet-5-6.json), [run 2](evals/results/2026-12-22T16-33-41_claude-sonnet-5-6.json), [run 3](evals/results/2026-12-22T16-35-41_claude-sonnet-5-6.json)
-- Haiku: run 1 in two halves of 6 cases ([first](evals/results/2026-12-22T16-26-00_claude-haiku-5-5.json), [second](evals/results/2026-12-22T16-26-04_claude-haiku-5-5.json)), [run 2](evals/results/2026-12-22T16-35-42_claude-haiku-5-5.json), [run 3](evals/results/2026-12-22T16-37-55_claude-haiku-5-5.json)
-- All 16 cases: [Sonnet](evals/results/2026-12-23T11-46-07_claude-sonnet-5-6.json)
+The cases are in [`evals/cases`](evals/cases).
 
 ## Try it
 
