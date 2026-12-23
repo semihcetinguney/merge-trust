@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
 import { collectContext } from "./context.js";
-import { runDotnetTests, type TestRun } from "./dotnet.js";
+import { buildCode, type BuildResult } from "./dotnet.js";
 import { git } from "./git.js";
 import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
 import type { AIProvider } from "./provider.js";
@@ -59,7 +59,7 @@ program
   .option("--base <ref>", "old code: a commit, branch or tag from before the change")
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .option("--claim <text>", "what the change is supposed to do (default with --pr: the title of the pull request)")
-  .option("--timeout <seconds>", "time limit for building and testing each version", parseSeconds, 600)
+  .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
   .option("--test-project <path>", "test project for the new test, when there is more than one")
   .addOption(
     new Option("--test-file <path>", "use the test in this .cs file instead of asking the AI; repeat it to give a test for each retry")
@@ -122,16 +122,16 @@ program
       const collected = await collectContext(repo, base, head, options.testProject);
 
       // One after the other: two builds at once could get in each other's way.
-      const baseRun = await runTests(base, options.timeout);
-      const headRun = await runTests(head, options.timeout);
+      const baseBuild = await build(base, options.timeout);
+      const headBuild = await build(head, options.timeout);
 
       // Printed before the AI call, so a failed call does not lose it.
       console.log();
-      console.log(formatReport(claim, baseRun, headRun));
+      console.log(formatReport(claim, baseBuild, headBuild));
       console.log();
 
       // A new test needs both versions to build, so an AI call would be wasted money.
-      if (!baseRun.built || !headRun.built) {
+      if (!baseBuild.built || !headBuild.built) {
         return couldNotTest("Base and head must both build first.");
       }
       if ("reason" in collected) {
@@ -282,11 +282,9 @@ async function findRepoRoot(path: string): Promise<string> {
   }
 }
 
-async function runTests(checkout: Checkout, timeoutSeconds: number): Promise<TestRun> {
-  console.log(`Building and testing ${checkout.name}...`);
-  // Next to the checkout, inside the temporary folder, so the cleanup removes it too.
-  const resultsDir = join(checkout.dir, "..", `${checkout.name}-results`);
-  return runDotnetTests(checkout.dir, resultsDir, timeoutSeconds);
+async function build(checkout: Checkout, timeoutSeconds: number): Promise<BuildResult> {
+  console.log(`Building ${checkout.name}...`);
+  return buildCode(checkout.dir, timeoutSeconds);
 }
 
 async function describe(checkout: Checkout): Promise<void> {
