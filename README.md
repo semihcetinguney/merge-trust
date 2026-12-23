@@ -65,13 +65,13 @@ Run on 2026-12-22. The counts add up all 3 runs. Costs are the average for one r
 
 **The reviewer on its own.** In a separate run on the same day, Opus 5.6 judged 8 hand-written tests. It approved 0 of 3 weak tests and rejected 0 of 5 correct ones, for about $0.06. That command prints its result and saves no file.
 
-### Which models MergeTrust uses
+### Which models to choose
 
-By default, Claude Sonnet 5.6 writes the test. If you turn on the review with `--reviewer anthropic`, Claude Opus 5.6 does it. I chose this pair because of the results above:
+MergeTrust has no default: you always choose the provider and the model, because your code is sent to that company. From the results above, I would choose Claude Sonnet 5.6 to write the test and Claude Opus 5.6 to review it:
 
 - **Sonnet writes**, because it made no more mistakes than Opus here, and writing cost 44% less.
 - **Opus reviews**, because it is the only model I have measured as a reviewer.
-- **Haiku is not the default**, although it is by far the cheapest. Without a reviewer, it called a fake fix "proven" in 2 of its 3 runs. If you choose it with `--model claude-haiku-5-5`, turn on the review too.
+- **Haiku needs a reviewer.** It is by far the cheapest, but without a reviewer it called a fake fix "proven" in 2 of its 3 runs.
 
 ### What these numbers do not show
 
@@ -79,7 +79,7 @@ By default, Claude Sonnet 5.6 writes the test. If you turn on the review with `-
 - The 18 fake fixes are 6 different ones, each checked 3 times. Repeating them shows how steady a model is, not how it does on other code.
 - Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
 - The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
-- No OpenAI model has been measured. OpenAI support is built, but tested only against a fake API.
+- No OpenAI or Gemini model has been measured. Support for both is built, but tested only against a fake API.
 
 The cases are in [`evals/cases`](evals/cases). The result files hold every generated test and review:
 
@@ -89,7 +89,7 @@ The cases are in [`evals/cases`](evals/cases). The result files hold every gener
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an [Anthropic API key](https://platform.claude.com). MergeTrust is not on npm yet, so run it from a copy of this repository:
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com) or [Google](https://aistudio.google.com). MergeTrust is not on npm yet, so run it from a copy of this repository:
 
 ```
 git clone https://github.com/semihcetinguney/merge-trust.git
@@ -98,22 +98,24 @@ npm install
 npm run build
 ```
 
-Create a file called `.env` in this folder with your key. Git ignores this file.
+Create a file called `.env` in this folder with the key of each provider you want to use. Git ignores this file.
 
 ```
 ANTHROPIC_API_KEY=your-key
+OPENAI_API_KEY=your-key
+GEMINI_API_KEY=your-key
 ```
 
 Then check a change:
 
 ```
-node --env-file=.env dist/cli.js check --repo ../my-shop --base main --head my-fix --claim "The discount is applied only once to the cart total" --reviewer anthropic
+node --env-file=.env dist/cli.js check --repo ../my-shop --base main --head my-fix --claim "The discount is applied only once to the cart total" --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
 To check a pull request on GitHub, give its link instead:
 
 ```
-node --env-file=.env dist/cli.js check --pr https://github.com/owner/my-shop/pull/12 --reviewer anthropic
+node --env-file=.env dist/cli.js check --pr https://github.com/owner/my-shop/pull/12 --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
 MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. This works for public repositories, needs no GitHub token, and posts nothing on GitHub.
@@ -124,21 +126,31 @@ Useful options:
 | --- | --- |
 | `--pr <url>` | Checks a pull request, instead of `--repo`, `--base` and `--head`. |
 | `--dry-run` | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run. |
+| `--provider <name>` | Chooses who writes the test: `anthropic`, `openai` or `gemini`. Required, unless you use `--test-file`. |
+| `--model <id>` | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
+| `--reviewer <name>` | Adds the review: `anthropic`, `openai` or `gemini`. Off by default. It can be another provider than the one that writes. |
+| `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`. |
 | `--test-file <path>` | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`. |
-| `--model <id>` | Chooses the model that writes the test. The default is `claude-sonnet-5-6`, or `gpt-6.2-sol` with `--provider openai`. |
-| `--reviewer <name>` | Adds the review: `anthropic` or `openai`. Off by default. |
-| `--reviewer-model <id>` | Chooses the model that reviews. The default is `claude-opus-5-6`, or `gpt-6.2-sol` with `--reviewer openai`. |
 | `--json <path>` | Also saves the verdict, the tests and the cost in a file. |
 
 `node dist/cli.js check --help` lists all of them.
 
 **Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
 
+### Gemini with a free key
+
+Google lets you use some Gemini models for free, such as `gemini-helium`. Others, such as `gemini-4-carbon`, need a paid key. With a free key:
+
+- **Do not send confidential code.** Google may use what you send to improve its products, and people may read it. See the [Gemini API terms](https://aistudio.google.com/docs/terms).
+- **Check whether you may use it.** The same terms allow only the paid service for apps that are offered to users in the European Economic Area, Switzerland or the United Kingdom.
+- **The cost shown is too high.** MergeTrust cannot see that a key is free, so it shows the paid price. The cost limit of the evals uses that price too.
+- **You can reach the rate limit sooner**, mostly with the evals, which run several cases at once.
+
 ## Run the evals yourself
 
 ```
 npm run eval:check
-npm run eval -- --model claude-sonnet-5-6 --reviewer anthropic
+npm run eval -- --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
 The first command is free: it checks the cases with hand-written tests. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`.

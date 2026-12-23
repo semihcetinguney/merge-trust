@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { totalCost, type CheckResult } from "../check-result.js";
 import { git } from "../git.js";
-import { PROVIDERS, type ProviderName } from "../providers.js";
+import { missingModel, PROVIDERS, type ProviderName } from "../providers.js";
 import { formatCost, hidePersonalDetails } from "../test-writer.js";
 import { createRepo, loadCases, type EvalCase } from "./cases.js";
 import { CASES_AT_ONCE, createTempRoot, forEachCase } from "./parallel.js";
@@ -56,17 +56,17 @@ const program = new Command()
   .name("npm run eval --")
   .description("Runs the eval cases with an AI that writes the tests. This costs money.")
   .argument("[cases...]", "names of the cases to run (default: all)")
-  .addOption(new Option("--provider <name>", "company whose AI writes the tests").choices(Object.keys(PROVIDERS)).default("anthropic"))
-  .option("--model <id>", "model that writes the tests (default: the default writer model of the provider)")
+  .addOption(new Option("--provider <name>", "company whose AI writes the tests").choices(Object.keys(PROVIDERS)).makeOptionMandatory())
+  .option("--model <id>", "model that writes the tests; required")
   .addOption(new Option("--reviewer <name>", "also let a second AI call check tests that look like proof").choices(Object.keys(PROVIDERS)))
-  .option("--reviewer-model <id>", "model that reviews the tests (default: the default reviewer model of the provider)")
+  .option("--reviewer-model <id>", "model that reviews the tests; required with --reviewer")
   .option("--max-cost <dollars>", "start no new case once this much is spent", parseDollars, 1)
   .action(runEvals);
 
 async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   if (options.reviewerModel && !options.reviewer) throw new Error("--reviewer-model needs --reviewer.");
-  const writer = chooseModel(options.provider, options.model ?? PROVIDERS[options.provider].defaultWriterModel);
-  const reviewer = options.reviewer && chooseModel(options.reviewer, options.reviewerModel ?? PROVIDERS[options.reviewer].defaultReviewerModel);
+  const writer = chooseModel(options.provider, options.model, "--model");
+  const reviewer = options.reviewer && chooseModel(options.reviewer, options.reviewerModel, "--reviewer-model");
   const cases = await loadCases([...new Set(names)]);
 
   const run: EvalRun = {
@@ -126,8 +126,9 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   if (errors > 0 || run.notRun.length > 0) process.exitCode = 1;
 }
 
-// Checked before anything runs: a key must be set, and the cost limit only works when the price is known.
-function chooseModel(provider: ProviderName, model: string): ModelChoice {
+// Checked before anything runs: a model must be chosen, its key must be set, and the cost limit only works when the price is known.
+function chooseModel(provider: ProviderName, model: string | undefined, option: string): ModelChoice {
+  if (!model) throw missingModel(option, provider);
   const { apiKeyName, prices } = PROVIDERS[provider];
   if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
   if (!Object.hasOwn(prices, model)) {

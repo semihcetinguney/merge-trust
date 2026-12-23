@@ -7,7 +7,7 @@ import { buildCode, type BuildResult } from "./dotnet.js";
 import { git } from "./git.js";
 import { newTestName, readTestFile, runNewTest, type NewTest } from "./new-test.js";
 import type { AIProvider } from "./provider.js";
-import { PROVIDERS, type ProviderName } from "./providers.js";
+import { missingModel, PROVIDERS, type ProviderName } from "./providers.js";
 import { readPullRequest, withPullRequest } from "./pull-request.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { testClaim, type TrySteps } from "./retry.js";
@@ -25,7 +25,7 @@ interface CheckOptions {
   timeout: number;
   testProject?: string;
   testFile?: string[];
-  provider: ProviderName;
+  provider?: ProviderName; // only missing with --test-file
   model?: string;
   reviewer?: ProviderName;
   reviewerModel?: string;
@@ -67,16 +67,16 @@ program
       .conflicts("dryRun"),
   )
   .addOption(
-    new Option("--provider <name>", "company whose AI writes the test").choices(Object.keys(PROVIDERS)).default("anthropic"),
+    new Option("--provider <name>", "company whose AI writes the test; required without --test-file").choices(Object.keys(PROVIDERS)),
   )
-  .option("--model <id>", `model that writes the test (default: ${defaultModels("defaultWriterModel")})`)
+  .option("--model <id>", "model that writes the test; required without --test-file")
   .addOption(
     // The same list as --provider, so every provider can also review.
     new Option("--reviewer <name>", "let a second AI call check a test that looks like proof (default: no review)").choices(
       Object.keys(PROVIDERS),
     ),
   )
-  .option("--reviewer-model <id>", `model that reviews the test (default: ${defaultModels("defaultReviewerModel")})`)
+  .option("--reviewer-model <id>", "model that reviews the test; required with --reviewer")
   .option("--retries <number>", `how often to ask for a new test when one is unusable, 0 to ${MAX_RETRIES}`, parseRetries, MAX_RETRIES)
   .option("--dry-run", "show what would be sent to the AI, without sending it")
   .addOption(
@@ -91,16 +91,14 @@ program
     }
 
     // Checked first, so a missing key is not noticed only after the builds.
-    const providerInfo = PROVIDERS[options.provider];
-    const model = options.model ?? providerInfo.defaultWriterModel;
-    const apiKey = process.env[providerInfo.apiKeyName];
-    if (!apiKey && !options.dryRun && !options.testFile) {
-      throw new Error(`${providerInfo.apiKeyName} is not set. Set it, or use --dry-run or --test-file to run without the AI.`);
-    }
+    const writer = options.testFile ? undefined : chooseWriter(options);
     if (options.reviewerModel && !options.reviewer) {
       throw new Error("--reviewer-model needs --reviewer.");
     }
-    const reviewer = options.reviewer && !options.dryRun ? createReviewer(options.reviewer, options.reviewerModel) : undefined;
+    if (options.reviewer && !options.reviewerModel) {
+      throw missingModel("--reviewer-model", options.reviewer);
+    }
+    const reviewer = options.reviewer && !options.dryRun ? createReviewer(options.reviewer, options.reviewerModel!) : undefined;
     if (options.testFile && options.testFile.length > options.retries + 1) {
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
     }
@@ -199,8 +197,10 @@ program
       }
 
       const firstPrompt = buildPrompt(claim, context);
+      // Without --test-file, a missing writer was already refused above.
+      const { provider: providerName, model, apiKey } = writer!;
       if (options.dryRun || !apiKey) {
-        console.log(`Dry run: nothing was sent. This would go to ${options.provider}, model ${model}:`);
+        console.log(`Dry run: nothing was sent. This would go to ${providerName}, model ${model}:`);
         console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
         if (options.reviewer) {
           console.log();
@@ -209,7 +209,7 @@ program
         return undefined;
       }
 
-      const provider = providerInfo.create(apiKey, model);
+      const provider = PROVIDERS[providerName].create(apiKey, model);
       try {
         const verdict = await testClaim(maxTries, {
           run,
@@ -265,11 +265,25 @@ program
     }
   });
 
-function createReviewer(name: ProviderName, model: string | undefined): AIProvider {
-  const { apiKeyName, defaultReviewerModel, create } = PROVIDERS[name];
+// The provider and model have no default, because the code is sent to that company.
+function chooseWriter({ provider, model, dryRun }: CheckOptions): { provider: ProviderName; model: string; apiKey: string | undefined } {
+  if (!provider) {
+    throw new Error(`Missing --provider. Choose who writes the test: ${Object.keys(PROVIDERS).join(", ")}. Or use your own test with --test-file.`);
+  }
+  if (!model) throw missingModel("--model", provider);
+  const { apiKeyName } = PROVIDERS[provider];
+  const apiKey = process.env[apiKeyName];
+  if (!apiKey && !dryRun) {
+    throw new Error(`${apiKeyName} is not set. Set it, or use --dry-run or --test-file to run without the AI.`);
+  }
+  return { provider, model, apiKey };
+}
+
+function createReviewer(name: ProviderName, model: string): AIProvider {
+  const { apiKeyName, create } = PROVIDERS[name];
   const apiKey = process.env[apiKeyName];
   if (!apiKey) throw new Error(`${apiKeyName} is not set. Set it, or leave out --reviewer.`);
-  return create(apiKey, model ?? defaultReviewerModel);
+  return create(apiKey, model);
 }
 
 // Accepts any folder inside a repository and returns the repository's top folder.
@@ -296,13 +310,6 @@ async function describe(checkout: Checkout): Promise<void> {
 // "Base:" or "Head:", padded so the lines after it line up.
 function label(checkout: Checkout): string {
   return `${checkout.name[0].toUpperCase()}${checkout.name.slice(1)}:`.padEnd(6);
-}
-
-// Such as "model-a for anthropic, model-b for openai".
-function defaultModels(role: "defaultWriterModel" | "defaultReviewerModel"): string {
-  return Object.entries(PROVIDERS)
-    .map(([name, info]) => `${info[role]} for ${name}`)
-    .join(", ");
 }
 
 function parseSeconds(value: string): number {

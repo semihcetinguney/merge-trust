@@ -1,13 +1,12 @@
-import { ANTHROPIC_PRICES, AnthropicProvider, DEFAULT_ANTHROPIC_REVIEWER, DEFAULT_ANTHROPIC_WRITER } from "./anthropic.js";
-import { DEFAULT_OPENAI_MODEL, OPENAI_PRICES, OpenAIProvider } from "./openai.js";
+import { ANTHROPIC_PRICES, AnthropicProvider } from "./anthropic.js";
+import { GEMINI_PRICES, GeminiProvider } from "./gemini.js";
+import { OPENAI_PRICES, OpenAIProvider } from "./openai.js";
 import type { AIProvider, Prices } from "./provider.js";
 
-export type ProviderName = "anthropic" | "openai";
+export type ProviderName = "anthropic" | "openai" | "gemini";
 
 interface ProviderInfo {
   apiKeyName: string; // the environment variable that holds the API key
-  defaultWriterModel: string;
-  defaultReviewerModel: string;
   prices: Prices; // the models whose price is known
   create(apiKey: string, model: string): AIProvider;
 }
@@ -16,16 +15,22 @@ interface ProviderInfo {
 export const PROVIDERS: Record<ProviderName, ProviderInfo> = {
   anthropic: {
     apiKeyName: "ANTHROPIC_API_KEY",
-    defaultWriterModel: DEFAULT_ANTHROPIC_WRITER,
-    defaultReviewerModel: DEFAULT_ANTHROPIC_REVIEWER,
     prices: ANTHROPIC_PRICES,
     create: (apiKey, model) => new AnthropicProvider(apiKey, model),
   },
   openai: {
     apiKeyName: "OPENAI_API_KEY",
-    defaultWriterModel: DEFAULT_OPENAI_MODEL,
-    defaultReviewerModel: DEFAULT_OPENAI_MODEL,
     prices: OPENAI_PRICES,
     create: (apiKey, model) => new OpenAIProvider(apiKey, model),
   },
+  gemini: {
+    apiKeyName: "GEMINI_API_KEY",
+    prices: GEMINI_PRICES,
+    create: (apiKey, model) => new GeminiProvider(apiKey, model),
+  },
 };
+
+// There is no default model, so an error about a missing one must help the user choose.
+export function missingModel(option: string, provider: ProviderName): Error {
+  return new Error(`Missing ${option}. Models of ${provider} with a known price: ${Object.keys(PROVIDERS[provider].prices).join(", ")}.`);
+}
