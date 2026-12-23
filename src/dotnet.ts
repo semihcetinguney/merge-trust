@@ -4,20 +4,15 @@ import { join } from "node:path";
 import { PROVIDERS } from "./providers.js";
 
 interface TestResult {
-  name: string;
   outcome: string; // as written in the TRX report, such as Passed, Failed or NotExecuted
   message: string; // why the test failed, otherwise empty
 }
 
-// The result of building and testing one version of the code.
-export interface TestRun {
-  built: boolean; // false when `dotnet build` failed; no tests ran, so the counts are 0
-  passed: number;
-  failed: number;
-  skipped: number;
-  failedTests: string[];
-  seconds: number; // build and tests together
-  buildOutput: string; // the last lines of the build output when it failed, otherwise empty
+// The result of building one version of the code.
+export interface BuildResult {
+  built: boolean; // false when `dotnet build` failed
+  seconds: number;
+  output: string; // the last lines of the build output when it failed, otherwise empty
 }
 
 // The result of running one chosen test on one version of the code.
@@ -36,50 +31,13 @@ const TAIL_LINES = 30;
 // so the cleanup could not delete it.
 const COMMON_ARGS = ["--nologo", "--disable-build-servers"];
 
-// Builds the code in `dir`, runs its tests, and reads the TRX reports written to `resultsDir`.
-// A failed build and failing tests are normal results. Only a timeout, or a run
-// that builds but reports no tests, counts as an error.
-export async function runDotnetTests(dir: string, resultsDir: string, timeoutSeconds: number): Promise<TestRun> {
+// Builds the code in `dir`, without running any tests.
+// A failed build is a normal result. Only a timeout counts as an error.
+export async function buildCode(dir: string, timeoutSeconds: number): Promise<BuildResult> {
   const { dotnet, elapsed } = startTimeLimit(dir, timeoutSeconds);
-
-  // A separate build, because its exit code says for certain whether the code builds.
-  // `dotnet test` alone gives the same exit code for a failed build and a failed test.
   const build = await dotnet(["build", ...COMMON_ARGS]);
-  if (build.exitCode !== 0) {
-    return {
-      built: false,
-      passed: 0,
-      failed: 0,
-      skipped: 0,
-      failedTests: [],
-      seconds: elapsed(),
-      buildOutput: tail(build.output),
-    };
-  }
-
-  const test = await dotnet([
-    "test",
-    "--no-build",
-    ...COMMON_ARGS,
-    ...trxArgs(resultsDir),
-  ]);
-
-  const tests = await readTrxReports(resultsDir);
-  if (tests.length === 0) {
-    throw new Error(`The code builds, but dotnet test produced no test results.\n${tail(test.output)}`);
-  }
-
-  const passed = tests.filter((t) => t.outcome === "Passed").length;
-  const failedTests = tests.filter((t) => isFailure(t.outcome)).map((t) => t.name);
-  return {
-    built: true,
-    passed,
-    failed: failedTests.length,
-    skipped: tests.length - passed - failedTests.length,
-    failedTests,
-    seconds: elapsed(),
-    buildOutput: "",
-  };
+  const built = build.exitCode === 0;
+  return { built, seconds: elapsed(), output: built ? "" : tail(build.output) };
 }
 
 // Builds one test project in `dir` and runs only the test called `testName` (Class.Method).
@@ -148,7 +106,7 @@ function startTimeLimit(dir: string, timeoutSeconds: number) {
     const result = await runWithTimeout("dotnet", args, dir, remainingMs);
     if (result.timedOut) {
       throw new TimeLimitError(
-        `Build and tests took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
+        `This took longer than ${timeoutSeconds} seconds. Stopped during dotnet ${args[0]}.\n${tail(result.output)}`,
       );
     }
     return result;
@@ -231,7 +189,7 @@ function killTree(pid: number | undefined): void {
 }
 
 // Reads every .trx file in the folder. A TRX report is XML with one
-// <UnitTestResult testName="..." outcome="..."> element per test.
+// <UnitTestResult outcome="..."> element per test.
 // A failed test has a <Message> inside that element.
 async function readTrxReports(resultsDir: string): Promise<TestResult[]> {
   let files: string[];
@@ -248,11 +206,10 @@ async function readTrxReports(resultsDir: string): Promise<TestResult[]> {
     for (const [, element, content] of xml.matchAll(
       /(<UnitTestResult\b[^>]*>)([\s\S]*?)(?=<\/?UnitTestResult\b|$)/g,
     )) {
-      const name = attribute(element, "testName");
       const outcome = attribute(element, "outcome");
-      if (name !== undefined && outcome !== undefined) {
+      if (outcome !== undefined) {
         const message = content.match(/<Message>([\s\S]*?)<\/Message>/)?.[1] ?? "";
-        tests.push({ name, outcome, message: decodeXml(message).replaceAll("\r\n", "\n").trim() });
+        tests.push({ outcome, message: decodeXml(message).replaceAll("\r\n", "\n").trim() });
       }
     }
   }

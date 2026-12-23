@@ -6,15 +6,13 @@ It is a command-line tool for .NET projects with xUnit tests, written in TypeScr
 
 ## Why
 
-"Fixed the double discount" is easy to write, and existing tests can stay green whether or not it is true. In the example below, the project's own tests pass on both the broken and the fixed version, so they say nothing about the fix. MergeTrust adds the missing test:
+"Fixed the double discount" is easy to write, and existing tests can stay green whether or not it is true. In the example below, the project's own tests pass on both the broken and the fixed version, so they say nothing about the fix. MergeTrust writes the missing test and runs it on both versions:
 
 ```
 Claim: The discount is applied only once to the cart total
 
           Base      Head
 Built     yes       yes
-Passed    2         2
-Failed    0         0
 
 New test: MergeTrustDiscountAppliedOnce.Total_applies_the_discount_once
 
@@ -34,12 +32,14 @@ This output is shortened. *Base* is the code before the change, and *head* is th
 ## How it works
 
 1. Check out base and head in temporary folders, so your working copy is not touched.
-2. Build both versions and run their existing tests.
+2. Build both versions. If one does not build, stop before anything is sent to the AI.
 3. Send the claim, the diff and the related code to an AI, which writes one test.
 4. Run that test on both versions. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
 5. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
 
 The AI does not decide whether the test passed. That comes from running it.
+
+MergeTrust does not run your existing tests, because most projects already do that in their CI pipeline. So it does not tell you whether the change broke something else.
 
 | Verdict | Meaning | Exit code |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ Useful options:
 | Option | What it does |
 | --- | --- |
 | `--pr <url>` | Checks a pull request, instead of `--repo`, `--base` and `--head`. |
-| `--dry-run` | Shows what would be sent to the AI, without sending it. The code is still built and its tests still run. |
+| `--dry-run` | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run. |
 | `--test-file <path>` | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`. |
 | `--model <id>` | Chooses the model that writes the test. The default is `claude-sonnet-5-6`, or `gpt-6.2-sol` with `--provider openai`. |
 | `--reviewer <name>` | Adds the review: `anthropic` or `openai`. Off by default. |
