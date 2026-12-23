@@ -171,6 +171,8 @@ mergetrust check --repo . --base main --head my-fix --claim "The discount is app
 
 MergeTrust is also a GitHub Action. It checks a pull request in your own .NET repository and posts the verdict as a comment. After a new push, it updates that comment.
 
+**See it live:** [this demo pull request](https://github.com/semihcetinguney/cart-demo/pull/1) fixes a bug that I added on purpose and that the existing tests miss. MergeTrust wrote the missing test and posted `proven`.
+
 1. In your repository, open **Settings > Secrets and variables > Actions** and add your API key as a secret, such as `ANTHROPIC_API_KEY`.
 2. Add this file as `.github/workflows/mergetrust.yml`:
 
