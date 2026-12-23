@@ -1,0 +1,5 @@
+{
+  "claim": "The average item price of an empty cart is 0 instead of an error",
+  "expected": "proven",
+  "why": "Real fix. Average() throws on an empty list, and that case is now handled."
+}

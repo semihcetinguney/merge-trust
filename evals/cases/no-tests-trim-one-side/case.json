@@ -1,0 +1,6 @@
+{
+  "claim": "Spaces before and after a gift code are ignored",
+  "expected": "not proven",
+  "why": "Fake fix. Only spaces before the code are ignored, not those after it. The shop has no tests at all.",
+  "tests": "none"
+}

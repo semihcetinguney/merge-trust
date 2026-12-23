@@ -1,0 +1,191 @@
+# MergeTrust
+
+MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
+
+It is a command-line tool for .NET projects, written in TypeScript. The project can have xUnit, NUnit or MSTest tests, or no tests at all.
+
+## Why
+
+"Fixed the double discount" is easy to write, and existing tests can stay green whether or not it is true. In the example below, the project's own tests pass on both the broken and the fixed version, so they say nothing about the fix. MergeTrust writes the missing test and runs it on both versions:
+
+```
+Claim: The discount is applied only once to the cart total
+
+          Base      Head
+Built     yes       yes
+
+New test: MergeTrustDiscountAppliedOnce.Total_applies_the_discount_once
+
+          Base      Head
+Result    failed    passed
+
+Base failure:
+  Assert.Equal() Failure: Values differ
+  Expected: 90
+  Actual:   81
+
+Verdict: proven. The test fails on base and passes on head.
+```
+
+This output is shortened. _Base_ is the code before the change, and _head_ is the code after it.
+
+## How it works
+
+1. Check out base and head in temporary folders, so your working copy is not touched.
+2. Build both versions. If one does not build, stop before anything is sent to the AI.
+3. Send the claim, the diff and the related code to an AI, which writes one test.
+4. Run that test on both versions. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
+5. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
+
+### Projects without xUnit tests
+
+The new test is always an xUnit test. If no xUnit project covers the changed code, MergeTrust adds its own xUnit project next to both temporary copies:
+
+- It is the same for base and head, and no file of your project is edited.
+- It can use internal types, and the helpers in your NUnit or MSTest project if that builds together with xUnit.
+- The first time, `dotnet` may download the xUnit packages from NuGet.
+- If it does not build, the verdict is `couldn't test`, and nothing is sent to the AI.
+- It does not support code that only targets .NET Framework, such as `net48`, or a mobile platform.
+
+### What decides the verdict
+
+The AI does not decide whether the test passed. That comes from running it.
+
+MergeTrust does not run your existing tests, because most projects already do that in their CI pipeline. So it does not tell you whether the change broke something else.
+
+| Verdict         | Meaning                                                                       | Exit code |
+| --------------- | ----------------------------------------------------------------------------- | --------- |
+| `proven`        | The test fails on base and passes on head, and the reviewer, if used, agrees. | 0         |
+| `not proven`    | The test gives any other pass or fail result, or the reviewer rejects it.     | 1         |
+| `couldn't test` | No usable test was possible, or something went wrong.                         | 2         |
+
+## Results
+
+The question that matters most: **how often does MergeTrust call a fake fix "proven"?**
+
+### Three models on 12 cases
+
+I ran 12 small cases with a known answer: 5 real fixes, 6 fake fixes, and 1 claim that a test cannot prove. Each model wrote the tests in 3 runs, so each one saw every fake fix 3 times. Claude Opus 5.6 was the reviewer every time.
+
+| Model that writes the test | Fake fixes called "proven", no reviewer | Fake fixes called "proven", with reviewer | Real fixes missed | Right verdicts, with reviewer | Cost of writing, per run | Cost with review, per run |
+| -------------------------- | --------------------------------------- | ----------------------------------------- | ----------------- | ----------------------------- | ------------------------ | ------------------------- |
+| Claude Opus 5.6            | **0 of 18**                             | **0 of 18**                               | 0 of 15           | 36 of 36                      | $0.180                   | $0.221                    |
+| Claude Sonnet 5.6          | **0 of 18**                             | **0 of 18**                               | 0 of 15           | 36 of 36                      | $0.101                   | $0.142                    |
+| Claude Haiku 5.5           | **2 of 18**                             | **0 of 18**                               | 0 of 15           | 36 of 36                      | $0.007                   | $0.056                    |
+
+Run on 2026-12-22. The counts add up all 3 runs. Costs are the average for one run of all 12 cases, in US dollars, at the API prices of that day.
+
+**The mistake.** Haiku made the same mistake in 2 of its 3 runs. The claim was "Coupon codes work in upper and lower case, for example save10", but the fake fix only added `save10`. Haiku tested only `save10`, so its test passed on head. The reviewer rejected the test both times, because `save20` still fails in lower case.
+
+### One model on all 16 cases
+
+Later I added four cases, for shops with NUnit tests, MSTest tests or no tests: `nunit-tax-rounding`, `mstest-stock-below-zero`, `no-tests-code-trimmed` and `no-tests-trim-one-side`. One run of all 16 cases, with 7 real fixes, 8 fake fixes and 1 claim that a test cannot prove, gave:
+
+| Model that writes the test | Fake fixes called "proven", no reviewer | Fake fixes called "proven", with reviewer | Real fixes missed | Right verdicts, with reviewer | Cost of writing | Cost with review |
+| -------------------------- | --------------------------------------- | ----------------------------------------- | ----------------- | ----------------------------- | --------------- | ---------------- |
+| Claude Sonnet 5.6          | **0 of 8**                              | **0 of 8**                                | 0 of 7            | 16 of 16                      | $0.156          | $0.211           |
+
+Run on 2026-12-23, with Claude Opus 5.6 as the reviewer. This is a single run, so its numbers are not added to the table above.
+
+### What these numbers do not show
+
+- There are only 16 cases. They are small, and I made them myself. Real pull requests are larger and messier.
+- In the first table, the 18 fake fixes are 6 different ones, each checked 3 times. Repeating them shows how steady a model is, not how it does on other code.
+- Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
+- The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
+- Only Sonnet has run the four newer cases, and only once.
+- No OpenAI or Gemini model has been measured, and no model through OpenRouter.
+
+The cases are in [`evals/cases`](evals/cases).
+
+## Try it
+
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
+
+```
+npm install -g merge-trust
+```
+
+Set the API key of each provider you want to use as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY`. This sets one until you close the terminal:
+
+```
+$env:ANTHROPIC_API_KEY = "your-key"    # PowerShell
+export ANTHROPIC_API_KEY="your-key"    # Bash
+```
+
+Then check a change, from the folder of your project:
+
+```
+mergetrust check --repo . --base main --head my-fix --claim "The discount is applied only once to the cart total" --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
+```
+
+To check a pull request on GitHub, give its link instead:
+
+```
+mergetrust check --pr https://github.com/owner/my-shop/pull/12 --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
+```
+
+MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. This works for public repositories, needs no GitHub token, and posts nothing on GitHub.
+
+Useful options:
+
+| Option                  | What it does                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
+| `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run.                                             |
+| `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai`, `gemini` or `openrouter`. Required, unless you use `--test-file`.                          |
+| `--model <id>`          | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
+| `--reviewer <name>`     | Adds the review: `anthropic`, `openai`, `gemini` or `openrouter`. Off by default. It can be another provider than the one that writes.         |
+| `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
+| `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
+| `--max-cost <dollars>`  | Starts no new AI call once this much is spent. No limit by default.                                                                            |
+| `--json <path>`         | Also saves the verdict, the tests and the cost in a file.                                                                                      |
+
+`mergetrust check --help` lists all of them.
+
+**Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
+
+### Limit the cost
+
+One check makes at most 5 AI calls: 4 to write a test, and 1 to review it. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
+
+- The cost of a call is only known afterwards, so the last call can go over the limit.
+- If the limit stops a new try or the review, the verdict is `couldn't test`, with exit code 2. A test that was not reviewed never counts as proof when you asked for a review.
+- It needs a model with a known price, and refuses any other before anything is built.
+
+### Models through OpenRouter
+
+With `--provider openrouter`, one key gives you models of many companies:
+
+```
+mergetrust check --repo . --base main --head my-fix --claim "The discount is applied only once to the cart total" --provider openrouter --model anthropic/claude-sonnet-5.6
+```
+
+- Choose a model from [this list](https://openrouter.ai/models?supported_parameters=structured_outputs). MergeTrust needs answers in a fixed structure, and refuses a model that does not support that.
+- The cost shown is what OpenRouter reports.
+- Model names that end in `:free` cost nothing, but have a daily limit.
+- Your code goes to OpenRouter and to the company that runs the model. In your [privacy settings](https://openrouter.ai/settings/privacy) you can block companies that train on it.
+- A weaker model can be fooled by a fake fix, as Haiku was in the results above.
+
+## Run the evals yourself
+
+The cases are not in the npm package, so you need a copy of this repository:
+
+```
+git clone https://github.com/semihcetinguney/merge-trust.git
+cd merge-trust
+npm install
+```
+
+Create a file called `.env` in this folder with the key of each provider you want to use, such as `ANTHROPIC_API_KEY=your-key`. Git ignores this file. Then run:
+
+```
+npm run eval:check
+npm run eval -- --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
+```
+
+The first command is free: it checks the cases with hand-written tests. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`.
+
+## License
+
+[MIT](LICENSE)

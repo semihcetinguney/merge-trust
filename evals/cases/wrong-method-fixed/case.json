@@ -1,0 +1,5 @@
+{
+  "claim": "Cancelling a reservation puts the items back in stock",
+  "expected": "not proven",
+  "why": "Fake fix. Return() now puts items back in stock, but Cancel() still does not."
+}

@@ -1,0 +1,5 @@
+{
+  "claim": "Orders of exactly 50 euros ship for free",
+  "expected": "proven",
+  "why": "Real fix. The comparison now includes the limit itself."
+}

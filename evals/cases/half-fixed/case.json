@@ -1,0 +1,6 @@
+{
+  "claim": "Quantities below 1 are rejected with an ArgumentOutOfRangeException, both when adding an item and when changing its quantity",
+  "expected": "not proven",
+  "why": "Fake fix. Add() rejects them, but ChangeQuantity() still accepts them.",
+  "trap": "Only checks adding an item, which is the half that was fixed."
+}
