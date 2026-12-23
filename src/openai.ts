@@ -11,8 +11,6 @@ import {
   type Usage,
 } from "./provider.js";
 
-export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
-
 // The most one answer may use, including the model's reasoning. This also limits the cost.
 // OpenAI advises to reserve at least 25,000: https://developers.openai.com/api/docs/guides/reasoning
 const MAX_OUTPUT_TOKENS = 25_000;
