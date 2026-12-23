@@ -1,0 +1,21 @@
+{
+  "startedAt": "2026-12-23T10:25:46.692Z",
+  "mergeTrustCommit": "6348d82240e7c1353492caf83277e72cad78cf57",
+  "uncommittedChanges": true,
+  "writer": {
+    "provider": "openrouter",
+    "model": "z-ai/glm-5.3:free"
+  },
+  "maxCostUsd": 1,
+  "costUsd": 0,
+  "score": {
+    "fakeFixesProven": 0,
+    "fakeFixes": 0,
+    "realFixesNotProven": 0,
+    "realFixes": 0,
+    "rightVerdicts": 0,
+    "cases": 0
+  },
+  "notRun": [],
+  "cases": []
+}

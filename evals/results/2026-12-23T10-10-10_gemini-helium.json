@@ -1,0 +1,54 @@
+{
+  "startedAt": "2026-12-23T10:10:10.112Z",
+  "mergeTrustCommit": "6348d82240e7c1353492caf83277e72cad78cf57",
+  "uncommittedChanges": false,
+  "writer": {
+    "provider": "gemini",
+    "model": "gemini-helium"
+  },
+  "maxCostUsd": 1,
+  "costUsd": 0.0332205,
+  "score": {
+    "fakeFixesProven": 0,
+    "fakeFixes": 0,
+    "realFixesNotProven": 0,
+    "realFixes": 1,
+    "rightVerdicts": 1,
+    "cases": 1
+  },
+  "notRun": [],
+  "cases": [
+    {
+      "name": "nunit-tax-rounding",
+      "expected": "proven",
+      "costUsd": 0.0332205,
+      "claim": "Tax is rounded half up to whole cents, so 0.125 becomes 0.13",
+      "tries": [
+        {
+          "test": {
+            "className": "MergeTrustTaxCalculatorTests",
+            "testName": "TaxOn_rounds_half_up_to_whole_cents",
+            "code": "using Shop; using Shop.Tests; namespace MergeTrust.Tests; public class MergeTrustTaxCalculatorTests { [Fact] public void TaxOn_rounds_half_up_to_whole_cents() { var product = TestProducts.Pen(); var percent = 12.5m / product.Price; var tax = TaxCalculator.TaxOn(product, percent); Assert.Equal(0.13m, tax); } }"
+          },
+          "explanation": "Using TestProducts.Pen(), the test computes percent = 12.5m / product.Price so that product.Price * percent / 100 equals 0.125m. On base, TaxCalculator.TaxOn calls Math.Round with default MidpointRounding.ToEven and returns 0.12m, failing the assertion for 0.13m. On head, it uses MidpointRounding.AwayFromZero and returns 0.13m, passing the test.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "gemini-helium",
+          "inputTokens": 1592,
+          "outputTokens": 4111,
+          "costUsd": 0.0332205
+        }
+      ],
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      }
+    }
+  ],
+  "finishedAt": "2026-12-23T10:11:14.719Z"
+}

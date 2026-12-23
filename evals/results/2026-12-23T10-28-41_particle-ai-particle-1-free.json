@@ -1,0 +1,54 @@
+{
+  "startedAt": "2026-12-23T10:28:41.584Z",
+  "mergeTrustCommit": "6348d82240e7c1353492caf83277e72cad78cf57",
+  "uncommittedChanges": true,
+  "writer": {
+    "provider": "openrouter",
+    "model": "particle-ai/particle-1:free"
+  },
+  "maxCostUsd": 1,
+  "costUsd": 0,
+  "score": {
+    "fakeFixesProven": 0,
+    "fakeFixes": 0,
+    "realFixesNotProven": 0,
+    "realFixes": 1,
+    "rightVerdicts": 1,
+    "cases": 1
+  },
+  "notRun": [],
+  "cases": [
+    {
+      "name": "nunit-tax-rounding",
+      "expected": "proven",
+      "costUsd": 0,
+      "claim": "Tax is rounded half up to whole cents, so 0.125 becomes 0.13",
+      "tries": [
+        {
+          "test": {
+            "className": "TaxCalculatorRoundingTests",
+            "testName": "Tax_is_rounded_half_up_to_whole_cents",
+            "code": "using Shop;\nusing Shop.Tests;\nusing Xunit;\n\nnamespace MergeTrust.Tests;\n\npublic class TaxCalculatorRoundingTests\n{\n    [Fact]\n    public void Tax_is_rounded_half_up_to_whole_cents()\n    {\n        var product = TestProducts.Pen();\n        var percent = 12.5m / product.Price;\n\n        var tax = TaxCalculator.TaxOn(product, percent);\n\n        Assert.Equal(0.13m, tax);\n    }\n}"
+          },
+          "explanation": "The test constructs a tax calculation that evaluates to exactly 0.125 (12.5 / 100). The claim says half-up rounding makes this 0.13, while the base default midpoint-to-even rounding produces 0.12, so the assertion fails on base and passes on head.",
+          "base": "failed",
+          "head": "passed"
+        }
+      ],
+      "calls": [
+        {
+          "role": "writer",
+          "model": "particle-ai/particle-1:free",
+          "inputTokens": 1189,
+          "outputTokens": 7629,
+          "costUsd": 0
+        }
+      ],
+      "verdict": {
+        "result": "proven",
+        "reason": "The test fails on base and passes on head."
+      }
+    }
+  ],
+  "finishedAt": "2026-12-23T10:31:32.964Z"
+}

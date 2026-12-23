@@ -91,15 +91,15 @@ program
       }
     }
 
-    // Checked first, so a missing key is not noticed only after the builds.
-    const writer = options.testFile ? undefined : chooseWriter(options);
+    // Checked first, so a missing key or a wrong model is not noticed only after the builds.
+    const writer = options.testFile ? undefined : await chooseWriter(options);
     if (options.reviewerModel && !options.reviewer) {
       throw new Error("--reviewer-model needs --reviewer.");
     }
     if (options.reviewer && !options.reviewerModel) {
       throw missingModel("--reviewer-model", options.reviewer);
     }
-    const reviewer = options.reviewer && !options.dryRun ? createReviewer(options.reviewer, options.reviewerModel!) : undefined;
+    const reviewer = options.reviewer && !options.dryRun ? await createReviewer(options.reviewer, options.reviewerModel!) : undefined;
     if (options.testFile && options.testFile.length > options.retries + 1) {
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
     }
@@ -223,8 +223,8 @@ program
 
       const firstPrompt = buildPrompt(claim, context);
       // Without --test-file, a missing writer was already refused above.
-      const { provider: providerName, model, apiKey } = writer!;
-      if (options.dryRun || !apiKey) {
+      const { name: providerName, model, provider } = writer!;
+      if (!provider) {
         console.log(`Dry run: nothing was sent. This would go to ${providerName}, model ${model}:`);
         console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
         if (options.reviewer) {
@@ -234,7 +234,6 @@ program
         return undefined;
       }
 
-      const provider = PROVIDERS[providerName].create(apiKey, model);
       try {
         const verdict = await testClaim(maxTries, {
           run,
@@ -291,20 +290,22 @@ program
   });
 
 // The provider and model have no default, because the code is sent to that company.
-function chooseWriter({ provider, model, dryRun }: CheckOptions): { provider: ProviderName; model: string; apiKey: string | undefined } {
-  if (!provider) {
+// A dry run gets no provider, because it sends nothing.
+async function chooseWriter({ provider: name, model, dryRun }: CheckOptions): Promise<{ name: ProviderName; model: string; provider?: AIProvider }> {
+  if (!name) {
     throw new Error(`Missing --provider. Choose who writes the test: ${Object.keys(PROVIDERS).join(", ")}. Or use your own test with --test-file.`);
   }
-  if (!model) throw missingModel("--model", provider);
-  const { apiKeyName } = PROVIDERS[provider];
+  if (!model) throw missingModel("--model", name);
+  if (dryRun) return { name, model };
+  const { apiKeyName, create } = PROVIDERS[name];
   const apiKey = process.env[apiKeyName];
-  if (!apiKey && !dryRun) {
+  if (!apiKey) {
     throw new Error(`${apiKeyName} is not set. Set it, or use --dry-run or --test-file to run without the AI.`);
   }
-  return { provider, model, apiKey };
+  return { name, model, provider: await create(apiKey, model) };
 }
 
-function createReviewer(name: ProviderName, model: string): AIProvider {
+async function createReviewer(name: ProviderName, model: string): Promise<AIProvider> {
   const { apiKeyName, create } = PROVIDERS[name];
   const apiKey = process.env[apiKeyName];
   if (!apiKey) throw new Error(`${apiKeyName} is not set. Set it, or leave out --reviewer.`);

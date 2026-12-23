@@ -40,20 +40,22 @@ const program = new Command()
   )
   .option("--reviewer-model <id>", "model that reviews the tests; required with --reviewer")
   .action(async (names: string[], options: CheckCasesOptions) => {
-    const reviewer = chooseReviewer(options);
+    const reviewer = await chooseReviewer(options);
     const cases = await loadCases([...new Set(names)]);
     const allRight = await checkCases(cases, await createTempRoot(), reviewer);
     process.exitCode = allRight ? 0 : 1;
   });
 
-function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesOptions): Reviewer | undefined {
+async function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesOptions): Promise<Reviewer | undefined> {
   if (!provider) {
     if (reviewerModel) throw new Error("--reviewer-model needs --reviewer.");
     return undefined;
   }
   if (!reviewerModel) throw missingModel("--reviewer-model", provider);
-  const { apiKeyName } = PROVIDERS[provider];
-  if (!process.env[apiKeyName]) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
+  const { apiKeyName, create } = PROVIDERS[provider];
+  const apiKey = process.env[apiKeyName];
+  if (!apiKey) throw new Error(`${apiKeyName} is not set. Add it to .env.`);
+  await create(apiKey, reviewerModel); // refuses a model that cannot work
   return { provider, model: reviewerModel };
 }
 
