@@ -12,7 +12,7 @@ export interface SourceFile {
 // Everything the AI gets to see of the repository.
 export interface ChangeContext {
   diff: string; // C# and project files only
-  baseFiles: SourceFile[]; // the changed C# files, as they were before the change
+  baseFiles: SourceFile[]; // the changed C# files, as they were before the change; without files that hold tests
   testProject: SourceFile; // the .csproj the new test will belong to
   exampleTest: SourceFile | undefined; // an existing test, to copy the style from
   // Only when the test project is MergeTrust's own: the repository's test projects that it can use.
@@ -65,7 +65,9 @@ export async function collectContext(
   for (const path of changed) {
     // A file that is new in head has no base version. The diff shows it completely.
     if (path.endsWith(".cs") && existsSync(join(base.dir, path))) {
-      baseFiles.push(await readSource(base.dir, path));
+      const file = await readSource(base.dir, path);
+      // Test files can be very large, and the diff already shows what changed in them.
+      if (!XUNIT_TEST.test(file.text) && !OTHER_TEST.test(file.text)) baseFiles.push(file);
     }
   }
 
