@@ -11,7 +11,9 @@ export function formatReport(claim: string, base: BuildResult, head: BuildResult
   ];
 
   for (const [name, run] of [["Base", base], ["Head", head]] as const) {
-    if (!run.built) {
+    if (run.missingSdk) {
+      lines.push("", `${name} did not build: it needs .NET SDK ${run.missingSdk}, which is not installed.`);
+    } else if (!run.built) {
       lines.push("", `${name} did not build. Last lines of the build output:`, run.output);
     }
   }

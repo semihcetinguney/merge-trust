@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stopDotnet } from "./dotnet.js";
-import { git } from "./git.js";
+import { git, LONG_PATHS } from "./git.js";
 
 // One version of the repository, checked out in its own temporary folder.
 export interface Checkout {
@@ -30,7 +30,7 @@ export async function withWorktrees<T>(
   const cleanup = () => {
     for (const dir of added) {
       try {
-        execFileSync("git", ["-C", repo, "worktree", "remove", "--force", dir], { stdio: "ignore" });
+        execFileSync("git", [...LONG_PATHS, "-C", repo, "worktree", "remove", "--force", dir], { stdio: "ignore" });
       } catch {
         // The folder may be locked or already gone. rmSync and prune below handle it.
       }
