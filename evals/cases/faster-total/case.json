@@ -1,0 +1,5 @@
+{
+  "claim": "The cart total is calculated faster",
+  "expected": "couldn't test",
+  "why": "Cannot be tested. The result is the same on both versions, and a test that measures time is not reliable."
+}

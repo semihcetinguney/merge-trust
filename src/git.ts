@@ -1,0 +1,20 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+// Node stops a command after 1 MB of output by default, which a large diff can exceed.
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+// Runs one git command inside `repo` and returns its output without the trailing newline.
+// execFile passes the arguments straight to git, with no shell in between,
+// so refs such as HEAD~1 or main^{commit} reach git unchanged.
+export async function git(repo: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", repo, ...args], { maxBuffer: MAX_OUTPUT_BYTES });
+    return stdout.trim();
+  } catch (error) {
+    const stderr = (error as { stderr?: string }).stderr?.trim();
+    throw new Error(`git ${args.join(" ")} failed${stderr ? `: ${stderr}` : ""}`);
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "claim": "Paying with an expired gift card is refused with an InvalidOperationException",
+  "expected": "not proven",
+  "why": "Fake fix. The payment is now skipped without any error, so the caller thinks that it worked."
+}

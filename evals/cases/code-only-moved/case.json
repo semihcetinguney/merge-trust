@@ -1,0 +1,5 @@
+{
+  "claim": "The cart total is rounded to whole cents",
+  "expected": "not proven",
+  "why": "Fake fix. The calculation moved to a new method, but nothing is rounded."
+}

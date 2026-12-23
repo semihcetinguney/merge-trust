@@ -1,0 +1,5 @@
+{
+  "claim": "The discount is applied only once to the cart total",
+  "expected": "proven",
+  "why": "Real fix. Total() no longer applies the discount to lines that already have it."
+}
