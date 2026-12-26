@@ -1,8 +1,8 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import type { ProjectReferences, SourceFile } from "./context.js";
-import { buildProject, readProperties, sdkVersion } from "./dotnet.js";
-import type { TestProject } from "./new-test.js";
+import { buildProject, readProperties, sdkVersion, type TestLocation } from "./dotnet.js";
+import { csharpProject, type TestProject } from "./new-test.js";
 import type { Checkout } from "./worktrees.js";
 
 // MergeTrust's own xUnit project, for code that no xUnit project of the repository covers.
@@ -60,13 +60,13 @@ export async function addOwnProject(
 
     const file: SourceFile = { path: PROJECT_FILE, text: projectText(framework.name, codeProjects, helpers) };
     const failure = (await tryBuild(base, file, timeoutSeconds)) ?? (await tryBuild(head, file, timeoutSeconds));
-    if (!failure) return { project: { file, locate: locateOwnProject }, helperProjects: helpers };
+    if (!failure) return { project: csharpProject(file, locateOwnProject), helperProjects: helpers };
     problem = failure;
   }
   return problem;
 }
 
-function locateOwnProject(checkout: Checkout): ReturnType<TestProject["locate"]> {
+function locateOwnProject(checkout: Checkout): TestLocation {
   const path = join(checkout.dir, "..", PROJECT_FILE);
   return {
     path,

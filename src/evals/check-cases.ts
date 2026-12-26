@@ -66,8 +66,8 @@ async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | 
 
   // Without a reviewer, a trap must look like proof. Otherwise it is no trap.
   const tests: [string, string | undefined, Verdict["result"]][] = [
-    ["proof.cs", proofFile, expected],
-    ["trap.cs", trapFile, "proven"],
+    ["proof", proofFile, expected],
+    ["trap", trapFile, "proven"],
   ];
   const checks: TestCheck[] = [];
   try {
@@ -142,7 +142,7 @@ async function checkCases(cases: EvalCase[], root: string, reviewer: Reviewer | 
   if (reviewer) {
     const line = (label: string, value: string | number) => console.log(`${label.padEnd(28)}${value}`);
     const reviewed = (file: string) => all.filter((c) => c.review && c.file === file);
-    const [weak, correct] = [reviewed("trap.cs"), reviewed("proof.cs")];
+    const [weak, correct] = [reviewed("trap"), reviewed("proof")];
     line("Weak tests approved:", `${count("WRONG", weak)} of ${weak.length}`);
     line("Correct tests rejected:", `${count("WRONG", correct)} of ${correct.length}`);
     if (errors > 0) line("Errors, not counted above:", errors);

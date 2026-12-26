@@ -1,12 +1,15 @@
-import type { BuildResult, SingleTestRun } from "./dotnet.js";
+import type { BuildResult, SingleTestRun } from "./results.js";
 
 // Builds the text shown before the new test: the claim, and the builds of base and head next to each other.
-export function formatReport(claim: string, base: BuildResult, head: BuildResult): string {
+// TypeScript code is not built. There the same lines show whether its packages could be installed.
+export function formatReport(claim: string, base: BuildResult, head: BuildResult, language: "C#" | "TypeScript"): string {
+  const [label, failed, output] =
+    language === "C#" ? ["Built", "did not build", "build output"] : ["Installed", "has packages that could not be installed", "output"];
   const lines = [
     `Claim: ${claim}`,
     "",
     row("", "Base", "Head"),
-    row("Built", yesNo(base.built), yesNo(head.built)),
+    row(label, yesNo(base.built), yesNo(head.built)),
     row("Time", time(base), time(head)),
   ];
 
@@ -14,7 +17,7 @@ export function formatReport(claim: string, base: BuildResult, head: BuildResult
     if (run.missingSdk) {
       lines.push("", `${name} did not build: it needs .NET SDK ${run.missingSdk}, which is not installed.`);
     } else if (!run.built) {
-      lines.push("", `${name} did not build. Last lines of the build output:`, run.output);
+      lines.push("", `${name} ${failed}. Last lines of the ${output}:`, run.output);
     }
   }
   return lines.join("\n");
@@ -46,7 +49,7 @@ function title(name: string, run: SingleTestRun): string {
     case "timed out":
       return `${name} ${run.result}:`;
     default:
-      return `${name} ${run.result}. Last lines of the dotnet output:`;
+      return `${name} ${run.result}. Last lines of the output:`;
   }
 }
 

@@ -1,5 +1,5 @@
-import type { SingleTestRun } from "./dotnet.js";
-import { nameProblem, type NewTest } from "./new-test.js";
+import { testProblem, type NewTest } from "./new-test.js";
+import type { SingleTestRun } from "./results.js";
 import { couldNotTest, judge, type Verdict } from "./verdict.js";
 
 // A test that gave no real answer, and what the next test must do better.
@@ -29,10 +29,10 @@ export async function testClaim(maxTries: number, steps: TrySteps): Promise<Verd
     if (!test) return couldNotTest("The AI wrote no test.");
 
     let verdict: Verdict;
-    const badName = nameProblem(test);
-    if (badName) {
-      verdict = couldNotTest(badName);
-      failed = { test, problem: badName, details: "" };
+    const problem = testProblem(test);
+    if (problem) {
+      verdict = couldNotTest(problem);
+      failed = { test, problem, details: "" };
     } else {
       const { base, head } = await steps.run(tryNumber, test);
       verdict = judge(base, head);
@@ -53,23 +53,23 @@ function whatToFix(test: NewTest, base: SingleTestRun, head: SingleTestRun): Fai
   // Another try could take the full time limit again, and the code itself may be what hangs.
   if (base.result === "timed out" || head.result === "timed out") return undefined;
 
-  const baseProblem = describeProblem(base, "base");
+  const baseProblem = describeProblem(test, base, "base");
   if (baseProblem) return { test, problem: baseProblem, details: base.details };
 
   // The test worked on base. If it then crashes on head, or takes the whole test process down
   // ("did not run"), the new code may be broken. A new test could hide that.
   if (head.result === "did not build") {
-    return { test, problem: describeProblem(head, "head")!, details: head.details };
+    return { test, problem: describeProblem(test, head, "head")!, details: head.details };
   }
   return undefined;
 }
 
-function describeProblem(run: SingleTestRun, name: string): string | undefined {
+function describeProblem(test: NewTest, run: SingleTestRun, name: string): string | undefined {
   switch (run.result) {
     case "did not build":
       return `The test does not compile on ${name}.`;
     case "did not run":
-      return `The test did not run on ${name}. It must not be skipped, and className and testName must match the code.`;
+      return `The test did not run on ${name}. It must not be skipped, and ${test.className === undefined ? "its imports must work" : "className and testName must match the code"}.`;
     case "crashed":
       return `The test ended with an exception on ${name} instead of failing at an assertion.`;
     default:

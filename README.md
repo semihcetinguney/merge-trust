@@ -2,7 +2,7 @@
 
 MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
 
-It is a command-line tool for .NET projects, written in TypeScript. The project can have xUnit, NUnit or MSTest tests, or no tests at all.
+It is a command-line tool for .NET and TypeScript projects. A .NET project can have xUnit, NUnit or MSTest tests, or no tests at all. A TypeScript project needs [Vitest](https://vitest.dev) or [Jest](https://jestjs.io).
 
 ## Why
 
@@ -32,7 +32,7 @@ This output is shortened. _Base_ is the code before the change, and _head_ is th
 ## How it works
 
 1. Check out base and head in temporary folders, so your working copy is not touched.
-2. Build both versions. If one does not build, stop before anything is sent to the AI.
+2. Build both versions, or install their packages for TypeScript. If that fails for one of them, stop before anything is sent to the AI.
 3. Send the claim, the diff and the related code to an AI, which writes one test.
 4. Run that test on both versions. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
 5. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
@@ -55,6 +55,17 @@ MergeTrust builds only its temporary copies, and changes two things so that more
 - NuGet's warnings about packages with a known security problem are turned off, because they could stop a build that has nothing to do with the claim. So MergeTrust does not tell you about such packages.
 
 If your project asks for a .NET SDK that is not installed, the verdict is `couldn't test`, and MergeTrust names the version to install.
+
+### TypeScript projects
+
+MergeTrust checks a change as TypeScript when it changes `.ts` or `.tsx` files. It covers plain TypeScript, such as functions and classes. Angular and React components are not supported yet.
+
+- The new test is a Vitest or Jest test, whichever your project uses. It is saved next to an existing test, in the temporary copies only.
+- MergeTrust checks the types of the new test on both versions. Vitest does not do that itself, and then a test that uses something the old code does not have could look like proof. Type errors in other files are ignored.
+- It installs your packages with npm, pnpm or Yarn, depending on your lockfile. This needs an internet connection, unless they are already in the cache. pnpm and Yarn do not have to be installed.
+- Install scripts are turned off, so a project that needs one, for example to generate code, can end with `couldn't test`. So can a package in a monorepo that must be built before its tests run.
+- Before the AI call it runs a small test that must pass. If that fails, nothing is sent to the AI.
+- If a change touches both C# and TypeScript code that can be tested, choose one with `--test-project`: a `.csproj` or `package.json` file.
 
 ### What decides the verdict
 
@@ -120,12 +131,13 @@ This is a small number, and not a random choice: I picked pull requests that I e
 - Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
 - The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
 - Only Sonnet has run the four newer cases, and only once.
+- All the numbers above are for C#. Four TypeScript cases, whose names start with `ts-`, were run once with an AI, on 2026-12-26: Sonnet wrote the tests, with Opus as the reviewer, and all 4 verdicts were right, for $0.043.
 
 The cases are in [`evals/cases`](evals/cases).
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses if it is a .NET project, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
 
 ```
 npm install -g merge-trust
@@ -157,7 +169,7 @@ Useful options:
 | Option                  | What it does                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
-| `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no tests run.                                             |
+| `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no claim is tested.                                       |
 | `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai`, `gemini`, `openrouter` or `copilot`. Required, unless you use `--test-file`.               |
 | `--model <id>`          | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
 | `--reviewer <name>`     | Adds the review, by one of the same providers. Off by default. It can be another provider than the one that writes.                            |
@@ -217,7 +229,7 @@ mergetrust check --repo . --base main --head my-fix --claim "The discount is app
 
 ## Use it on GitHub
 
-MergeTrust is also a GitHub Action. It checks a pull request in your own .NET repository and posts the verdict as a comment. After a new push, it updates that comment.
+MergeTrust is also a GitHub Action. It checks a pull request in your own repository and posts the verdict as a comment. After a new push, it updates that comment.
 
 **See it live:** [this demo pull request](https://github.com/semihcetinguney/cart-demo/pull/1) fixes a bug that I added on purpose and that the existing tests miss. MergeTrust wrote the missing test and posted `proven`.
 
@@ -261,6 +273,8 @@ jobs:
           max-cost: 0.50
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
+
+For a TypeScript project, leave out the `setup-dotnet` step. Your tests then run on Node.js 24, which the Action sets up itself.
 
 Then add the `bug` label to a pull request. GitHub creates this label in every new repository. The title of the pull request is the claim, so write what the change does, such as "The discount is applied only once to the cart total".
 

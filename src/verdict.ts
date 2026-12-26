@@ -1,4 +1,4 @@
-import type { SingleTestRun } from "./dotnet.js";
+import type { SingleTestRun } from "./results.js";
 
 // The final answer of a check.
 export interface Verdict {

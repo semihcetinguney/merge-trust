@@ -1,0 +1,6 @@
+{
+  "claim": "Orders of exactly 50 ship for free",
+  "expected": "proven",
+  "why": "Real fix. The old code only gives free shipping above 50.",
+  "typescript": "jest"
+}

@@ -1,0 +1,16 @@
+{
+  "name": "shop",
+  "private": true,
+  "scripts": {
+    "test": "jest"
+  },
+  "jest": {
+    "preset": "ts-jest"
+  },
+  "devDependencies": {
+    "@types/jest": "30.0.0",
+    "jest": "30.5.2",
+    "ts-jest": "29.4.16",
+    "typescript": "5.9.3"
+  }
+}

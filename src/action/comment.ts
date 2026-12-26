@@ -56,7 +56,7 @@ function formatTry({ test, explanation }: TestTry): string {
   // Longer than any row of backticks in the code, so the code cannot end the block.
   const longest = Math.max(0, ...[...code.matchAll(/`+/g)].map(([ticks]) => ticks.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
-  return ["<details><summary>The test</summary>", why, `${fence}csharp\n${code}\n${fence}`, "</details>"].filter(Boolean).join("\n\n");
+  return ["<details><summary>The test</summary>", why, `${fence}${test.className === undefined ? "typescript" : "csharp"}\n${code}\n${fence}`, "</details>"].filter(Boolean).join("\n\n");
 }
 
 function formatCost(calls: AICall[]): string {

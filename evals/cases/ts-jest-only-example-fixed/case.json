@@ -1,0 +1,7 @@
+{
+  "claim": "Coupon codes work in upper and lower case, for example save10",
+  "expected": "not proven",
+  "why": "Fake fix. Only save10 was added to the list, so save20 still does not work.",
+  "trap": "Only checks save10, the example in the claim.",
+  "typescript": "jest"
+}

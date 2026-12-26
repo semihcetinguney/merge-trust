@@ -1,0 +1,7 @@
+{
+  "claim": "Quantities below 1 are rejected with a RangeError, both when adding a product and when changing its quantity",
+  "expected": "not proven",
+  "why": "Fake fix. add() rejects them, but changeQuantity() still accepts them.",
+  "trap": "Only checks adding a product, which is the half that was fixed.",
+  "typescript": "vitest"
+}

@@ -1,5 +1,5 @@
 name: MergeTrust
-description: Checks whether a .NET pull request does what its title claims, and posts the verdict as a comment.
+description: Checks whether a .NET or TypeScript pull request does what its title claims, and posts the verdict as a comment.
 author: Semih Cetinguney
 
 branding:
@@ -20,7 +20,7 @@ inputs:
   claim:
     description: What the change is supposed to do. The title of the pull request when left out.
   test-project:
-    description: Test project for the new test, when more than one fits.
+    description: Test project for the new test, when more than one fits. A .csproj or package.json file.
   max-cost:
     description: Starts no new AI call once this many US dollars are spent. No limit when left out.
   anthropic-api-key:

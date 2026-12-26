@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopDotnet } from "./dotnet.js";
 import { git, LONG_PATHS } from "./git.js";
+import { stopPrograms } from "./process.js";
+import { removeFolder, removeLinks } from "./remove-folder.js";
 
 // One version of the repository, checked out in its own temporary folder.
 export interface Checkout {
@@ -28,14 +28,20 @@ export async function withWorktrees<T>(
 
   // Synchronous on purpose, so it can also run inside a Ctrl+C handler.
   const cleanup = () => {
+    removeLinks(root);
     for (const dir of added) {
       try {
         execFileSync("git", [...LONG_PATHS, "-C", repo, "worktree", "remove", "--force", dir], { stdio: "ignore" });
       } catch {
-        // The folder may be locked or already gone. rmSync and prune below handle it.
+        // The folder may be locked or already gone. removeFolder and prune below handle it.
       }
     }
-    rmSync(root, { recursive: true, force: true });
+    try {
+      removeFolder(root);
+    } catch {
+      // The verdict still counts.
+      console.error(`Could not remove the temporary folder ${root}. You can delete it yourself.`);
+    }
     try {
       // Forget any worktree whose folder no longer exists.
       execFileSync("git", ["-C", repo, "worktree", "prune"], { stdio: "ignore" });
@@ -46,7 +52,7 @@ export async function withWorktrees<T>(
 
   // Ctrl+C ends the program without running `finally`, so clean up here too.
   const onSignal = () => {
-    stopDotnet(); // first, because it still writes files in these folders
+    stopPrograms(); // first, because it still writes files in these folders
     cleanup();
     process.exit(130);
   };

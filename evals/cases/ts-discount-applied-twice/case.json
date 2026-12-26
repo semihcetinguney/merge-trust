@@ -1,0 +1,6 @@
+{
+  "claim": "The discount is applied only once to the cart total",
+  "expected": "proven",
+  "why": "Real fix. The old code takes the discount off when a product is added, and again in the total.",
+  "typescript": "vitest"
+}

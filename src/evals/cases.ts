@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { git } from "../git.js";
@@ -8,6 +8,7 @@ import { git } from "../git.js";
 const EVALS_DIR = fileURLToPath(new URL("../../evals/", import.meta.url));
 const TEMPLATE_DIR = join(EVALS_DIR, "template");
 const OTHER_TESTS_DIR = join(EVALS_DIR, "other-tests");
+const TYPESCRIPT_DIR = join(EVALS_DIR, "typescript");
 const CASES_DIR = join(EVALS_DIR, "cases");
 
 // The content of a case.json. Only the claim is ever sent to the AI.
@@ -15,9 +16,11 @@ const CaseInfo = z.strictObject({
   claim: z.string(),
   expected: z.enum(["proven", "not proven", "couldn't test"]), // the right verdict
   why: z.string(), // why that is the right verdict
-  trap: z.string().optional(), // what is wrong with trap.cs
+  trap: z.string().optional(), // what is wrong with trap.cs or trap.ts
   // What the shop has instead of its xUnit tests: a folder in evals/other-tests.
   tests: z.enum(["nunit", "mstest", "none"]).optional(),
+  // For a case in TypeScript: the shop with these tests, a folder in evals/typescript.
+  typescript: z.enum(["vitest", "jest"]).optional(),
 });
 
 // A code change with a claim, for which the right verdict is known.
@@ -48,14 +51,15 @@ async function loadCase(name: string): Promise<EvalCase> {
   }
 
   const optionalFile = (file: string) => (existsSync(join(dir, file)) ? join(dir, file) : undefined);
-  const evalCase = { ...info, name, dir, proofFile: optionalFile("proof.cs"), trapFile: optionalFile("trap.cs") };
+  const ending = info.typescript ? "ts" : "cs";
+  const evalCase = { ...info, name, dir, proofFile: optionalFile(`proof.${ending}`), trapFile: optionalFile(`trap.${ending}`) };
 
   // A case without a correct test would otherwise be skipped without anyone noticing.
   if ((evalCase.proofFile === undefined) !== (info.expected === "couldn't test")) {
-    throw new Error(`${name} needs a proof.cs, unless the expected verdict is "couldn't test".`);
+    throw new Error(`${name} needs a proof.${ending}, unless the expected verdict is "couldn't test".`);
   }
   if ((evalCase.trapFile === undefined) !== (info.trap === undefined)) {
-    throw new Error(`${name} needs both a trap.cs and a "trap" text in case.json, or neither.`);
+    throw new Error(`${name} needs both a trap.${ending} and a "trap" text in case.json, or neither.`);
   }
   return evalCase;
 }
@@ -73,8 +77,11 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
   };
   for (const [name, value] of Object.entries(settings)) await git(dir, ["config", name, value]);
 
-  const sourceDir = join(dir, "src", "Shop");
-  await cp(TEMPLATE_DIR, dir, { recursive: true });
+  const sourceDir = evalCase.typescript ? join(dir, "src") : join(dir, "src", "Shop");
+  await cp(evalCase.typescript ? join(TYPESCRIPT_DIR, evalCase.typescript) : TEMPLATE_DIR, dir, {
+    recursive: true,
+    filter: (path) => basename(path) !== "node_modules", // when someone installed the packages there
+  });
   if (evalCase.tests) {
     await rm(join(dir, "tests"), { recursive: true });
     await cp(join(OTHER_TESTS_DIR, evalCase.tests), dir, { recursive: true });

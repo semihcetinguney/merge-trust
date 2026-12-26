@@ -5,17 +5,21 @@ import { Command, CommanderError, InvalidArgumentError, Option } from "commander
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
 import { collectContext, type ChangeContext } from "./context.js";
 import { costLimitProblem, parseDollars, requireKnownPrice } from "./cost-limit.js";
-import { buildCode, type BuildResult } from "./dotnet.js";
+import { buildCode } from "./dotnet.js";
 import { git } from "./git.js";
-import { newTestName, readTestFile, runNewTest, type NewTest, type TestProject } from "./new-test.js";
+import { csharpProject, isTypeScript, newTestName, readTestFile, runNewTest, type NewTest, type TestProject } from "./new-test.js";
 import { addOwnProject } from "./own-project.js";
+import { installPackages } from "./packages.js";
 import type { AIProvider } from "./provider.js";
 import { missingModel, PROVIDERS, type ProviderName } from "./providers.js";
 import { readPullRequest, withPullRequest } from "./pull-request.js";
 import { formatNewTest, formatReport } from "./report.js";
+import type { BuildResult } from "./results.js";
 import { testClaim, type TrySteps } from "./retry.js";
 import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
 import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, writeTest } from "./test-writer.js";
+import { FRAMEWORK_NAMES, prepareTypeScript } from "./typescript.js";
+import { collectTypeScriptContext, type TypeScriptContext } from "./typescript-context.js";
 import { applyReview, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
@@ -68,9 +72,9 @@ program
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .option("--claim <text>", "what the change is supposed to do (default with --pr: the title of the pull request)")
   .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
-  .option("--test-project <path>", "test project for the new test, when more than one fits")
+  .option("--test-project <path>", "test project for the new test, when more than one fits: a .csproj or package.json file, or its folder")
   .addOption(
-    new Option("--test-file <path>", "use the test in this .cs file instead of asking the AI; repeat it to give a test for each retry")
+    new Option("--test-file <path>", "use the test in this .cs or .ts file instead of asking the AI; repeat it to give a test for each retry")
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
       .conflicts("dryRun"),
   )
@@ -127,54 +131,19 @@ program
       await describe(base);
       await describe(head);
 
-      const collected = await collectContext(repo, base, head, options.testProject);
-
-      // One after the other: two builds at once could get in each other's way.
-      const baseBuild = await build(base, options.timeout);
-      const headBuild = await build(head, options.timeout);
-
-      // Printed before the AI call, so a failed call does not lose it.
-      console.log();
-      console.log(formatReport(claim, baseBuild, headBuild));
-      console.log();
-
-      // A new test needs both versions to build, so an AI call would be wasted money.
-      if (!baseBuild.built || !headBuild.built) {
-        const missingSdks = [...new Set([baseBuild.missingSdk, headBuild.missingSdk].filter((sdk) => sdk !== undefined))];
-        if (missingSdks.length > 0) {
-          return couldNotTest(`Install .NET SDK ${missingSdks.join(" and ")} first: https://dotnet.microsoft.com/download/dotnet`);
-        }
-        return couldNotTest("Base and head must both build first.");
+      const typescript = await collectTypeScriptContext(repo, base, head, options.testProject);
+      const language = typescript ? "TypeScript" : "C#";
+      if (testsFromFiles?.some((test) => isTypeScript(test) !== (typescript !== undefined))) {
+        throw new Error(`The change is checked as ${language}, so --test-file must be a ${typescript ? ".ts" : ".cs"} file.`);
       }
-      if ("reason" in collected) {
-        return couldNotTest(`No test was written: ${collected.reason}`);
-      }
+      const prepared = typescript
+        ? await prepareTypeScriptCheck(claim, base, head, typescript, options.timeout)
+        : await prepareCSharpCheck(claim, repo, base, head, options);
+      if ("result" in prepared) return prepared;
+      const { testProject, context } = prepared;
 
-      let testProject: TestProject;
-      let context: ChangeContext;
-      if ("existing" in collected.testProject) {
-        const file = collected.testProject.existing;
-        testProject = { file, locate: () => ({ path: file.path }) };
-        context = { ...collected.context, testProject: file };
-      } else {
-        // Built before the AI call too, so a project that cannot work costs nothing.
-        console.log("No xUnit project covers the changed code. Adding MergeTrust's own to both temporary copies...");
-        const { own } = collected.testProject;
-        const added = await addOwnProject(base, head, own, options.timeout);
-        if ("reason" in added) {
-          if (added.output) console.log(`\nLast lines of the build output:\n${added.output}`);
-          return couldNotTest(`No test was written: ${added.reason}`);
-        }
-        const { helperProjects } = added;
-        if (helperProjects.length < own.helperProjects.length) {
-          console.log(`It cannot use the helpers of ${own.helperProjects.join(", ")}, because it does not build with them.`);
-        } else if (helperProjects.length > 0) {
-          console.log(`It can use the helpers of ${helperProjects.join(", ")}.`);
-        }
-        testProject = added.project;
-        context = { ...collected.context, testProject: testProject.file, ownProject: { helperProjects } };
-      }
       console.log(`Test project: ${testProject.file.path}`);
+      if (context.typescript) console.log(`Test file:    ${context.typescript.testPath} (${FRAMEWORK_NAMES[context.typescript.framework]})`);
       const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
       // The parent folders hold our own test project.
       const checkoutDirs = [base.dir, head.dir, dirname(base.dir), dirname(head.dir)];
@@ -338,6 +307,103 @@ async function findRepoRoot(path: string): Promise<string> {
   } catch {
     throw new Error(`${folder} is not a Git repository`);
   }
+}
+
+// A check that is ready to run a new test.
+interface PreparedCheck {
+  testProject: TestProject;
+  context: ChangeContext;
+}
+
+// Builds both versions and finds the project for the new test, or returns the verdict when that is not possible.
+async function prepareCSharpCheck(
+  claim: string,
+  repo: string,
+  base: Checkout,
+  head: Checkout,
+  { testProject: testProjectOption, timeout }: CheckOptions,
+): Promise<PreparedCheck | Verdict> {
+  const collected = await collectContext(repo, base, head, testProjectOption);
+
+  // One after the other: two builds at once could get in each other's way.
+  const baseBuild = await build(base, timeout);
+  const headBuild = await build(head, timeout);
+
+  // Printed before the AI call, so a failed call does not lose it.
+  console.log();
+  console.log(formatReport(claim, baseBuild, headBuild, "C#"));
+  console.log();
+
+  // A new test needs both versions to build, so an AI call would be wasted money.
+  if (!baseBuild.built || !headBuild.built) {
+    const missingSdks = [...new Set([baseBuild.missingSdk, headBuild.missingSdk].filter((sdk) => sdk !== undefined))];
+    if (missingSdks.length > 0) {
+      return couldNotTest(`Install .NET SDK ${missingSdks.join(" and ")} first: https://dotnet.microsoft.com/download/dotnet`);
+    }
+    return couldNotTest("Base and head must both build first.");
+  }
+  if ("reason" in collected) {
+    return couldNotTest(`No test was written: ${collected.reason}`);
+  }
+
+  let testProject: TestProject;
+  let context: ChangeContext;
+  if ("existing" in collected.testProject) {
+    const file = collected.testProject.existing;
+    testProject = csharpProject(file, () => ({ path: file.path }));
+    context = { ...collected.context, testProject: file };
+  } else {
+    // Built before the AI call too, so a project that cannot work costs nothing.
+    console.log("No xUnit project covers the changed code. Adding MergeTrust's own to both temporary copies...");
+    const { own } = collected.testProject;
+    const added = await addOwnProject(base, head, own, timeout);
+    if ("reason" in added) {
+      if (added.output) console.log(`\nLast lines of the build output:\n${added.output}`);
+      return couldNotTest(`No test was written: ${added.reason}`);
+    }
+    const { helperProjects } = added;
+    if (helperProjects.length < own.helperProjects.length) {
+      console.log(`It cannot use the helpers of ${own.helperProjects.join(", ")}, because it does not build with them.`);
+    } else if (helperProjects.length > 0) {
+      console.log(`It can use the helpers of ${helperProjects.join(", ")}.`);
+    }
+    testProject = added.project;
+    context = { ...collected.context, testProject: testProject.file, ownProject: { helperProjects } };
+  }
+  return { testProject, context };
+}
+
+// Installs the packages of both versions and tries the test framework, or returns the verdict when that does not work.
+async function prepareTypeScriptCheck(
+  claim: string,
+  base: Checkout,
+  head: Checkout,
+  collected: TypeScriptContext,
+  timeout: number,
+): Promise<PreparedCheck | Verdict> {
+  if ("reason" in collected) return couldNotTest(`No test was written: ${collected.reason}`);
+  const { context, setup } = collected;
+
+  const install = (checkout: Checkout) => {
+    console.log(`Installing the packages of ${checkout.name}...`);
+    return installPackages(checkout, setup.packageFile.path, timeout);
+  };
+  const baseInstall = await install(base);
+  const headInstall = await install(head);
+
+  // Printed before the AI call, so a failed call does not lose it.
+  console.log();
+  console.log(formatReport(claim, baseInstall, headInstall, "TypeScript"));
+  console.log();
+  if (!baseInstall.built || !headInstall.built) return couldNotTest("The packages of base and head must both install first.");
+
+  console.log(`Trying ${FRAMEWORK_NAMES[setup.framework]} on both versions...`);
+  const prepared = await prepareTypeScript(base, head, setup, timeout);
+  if ("reason" in prepared) {
+    if (prepared.output) console.log(`\nOutput:\n${prepared.output}`);
+    return couldNotTest(`No test was written: ${prepared.reason}`);
+  }
+  return { testProject: prepared.project, context: { ...context, testProject: prepared.project.file, typescript: prepared.details } };
 }
 
 async function build(checkout: Checkout, timeoutSeconds: number): Promise<BuildResult> {

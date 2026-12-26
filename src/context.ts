@@ -11,12 +11,21 @@ export interface SourceFile {
 
 // Everything the AI gets to see of the repository.
 export interface ChangeContext {
-  diff: string; // C# and project files only
-  baseFiles: SourceFile[]; // the changed C# files, as they were before the change; without files that hold tests
-  testProject: SourceFile; // the .csproj the new test will belong to
+  diff: string; // code and project files only
+  baseFiles: SourceFile[]; // the changed code files, as they were before the change; without files that hold tests
+  testProject: SourceFile; // the .csproj or package.json the new test will belong to
   exampleTest: SourceFile | undefined; // an existing test, to copy the style from
   // Only when the test project is MergeTrust's own: the repository's test projects that it can use.
   ownProject?: { helperProjects: string[] };
+  typescript?: TypeScriptDetails; // only for a TypeScript change
+}
+
+// What the AI needs to know to write a test in TypeScript.
+export interface TypeScriptDetails {
+  framework: "vitest" | "jest";
+  testPath: string; // where the new test is saved, for its imports
+  testImport: string | undefined; // the package that test and expect come from; undefined when they are global
+  tsconfig: SourceFile | undefined;
 }
 
 // Projects of the repository that MergeTrust's own test project needs.
@@ -30,7 +39,7 @@ export type TestProjectChoice = { existing: SourceFile } | { own: ProjectReferen
 
 // Either the context and the test project, or the reason why no test can be written.
 export type ContextResult =
-  | { context: Omit<ChangeContext, "testProject" | "ownProject">; testProject: TestProjectChoice }
+  | { context: Omit<ChangeContext, "testProject" | "ownProject" | "typescript">; testProject: TestProjectChoice }
   | { reason: string };
 
 interface Project extends SourceFile {
@@ -79,17 +88,24 @@ export async function collectContext(
       : await findExampleTest(base.dir, [choice.existing.path], XUNIT_TEST, changed);
 
   const context = {
-    diff: await git(base.dir, ["diff", "--no-ext-diff", "--no-color", base.sha, head.sha, "--", ...SENT_FILES]),
+    diff: await readDiff(base, head, SENT_FILES),
     baseFiles,
     exampleTest,
   };
 
   const files = [...context.baseFiles, ...("existing" in testProject ? [testProject.existing] : []), ...(context.exampleTest ? [context.exampleTest] : [])];
-  const size = files.reduce((total, file) => total + file.text.length, context.diff.length);
-  if (size > MAX_CHARACTERS) {
-    return { reason: `the change is too large to send (${size} characters, the limit is ${MAX_CHARACTERS}).` };
-  }
+  const problem = sizeProblem(context.diff, files);
+  if (problem) return { reason: problem };
   return { context, testProject };
+}
+
+export function readDiff(base: Checkout, head: Checkout, patterns: string[]): Promise<string> {
+  return git(base.dir, ["diff", "--no-ext-diff", "--no-color", base.sha, head.sha, "--", ...patterns]);
+}
+
+export function sizeProblem(diff: string, files: SourceFile[]): string | undefined {
+  const size = files.reduce((total, file) => total + file.text.length, diff.length);
+  return size > MAX_CHARACTERS ? `the change is too large to send (${size} characters, the limit is ${MAX_CHARACTERS}).` : undefined;
 }
 
 function chooseTestProject(
@@ -136,9 +152,14 @@ function testsOf(projects: Project[], testProjects: Project[], changedProjects: 
 
 // Accepts a .csproj file or its folder, as a full path or relative to the repository.
 function findProject(projects: Project[], repo: string, option: string): Project | undefined {
-  const path = isAbsolute(option) ? relative(repo, option) : option;
-  const wanted = posix.normalize(path.replaceAll("\\", "/")).replace(/\/$/, "");
+  const wanted = optionPath(repo, option);
   return projects.find((p) => samePath(p.path, wanted)) ?? projects.find((p) => samePath(posix.dirname(p.path), wanted));
+}
+
+// The value of --test-project, relative to the repository and with forward slashes.
+export function optionPath(repo: string, option: string): string {
+  const path = isAbsolute(option) ? relative(repo, option) : option;
+  return posix.normalize(path.replaceAll("\\", "/")).replace(/\/$/, "") || ".";
 }
 
 function usesXunit(project: Project): boolean {
@@ -202,18 +223,18 @@ async function readProject(dir: string, path: string): Promise<Project> {
   return { ...file, references };
 }
 
-async function readSource(dir: string, path: string): Promise<SourceFile> {
+export async function readSource(dir: string, path: string): Promise<SourceFile> {
   const text = await readFile(join(dir, path), "utf8");
   return { path, text: text.replace(/^\uFEFF/, "") }; // Visual Studio often starts files with a BOM
 }
 
 // For git commands that use -z: names are separated by \0 and never quoted.
-async function listFiles(dir: string, args: string[]): Promise<string[]> {
+export async function listFiles(dir: string, args: string[]): Promise<string[]> {
   return (await git(dir, args)).split("\0").filter((path) => path !== "");
 }
 
 // Project files are mostly written on Windows, where upper and lower case are the same.
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 

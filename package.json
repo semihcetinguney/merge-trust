@@ -1,7 +1,7 @@
 {
   "name": "merge-trust",
   "version": "0.2.0",
-  "description": "Checks whether a .NET code change does what it claims, with an AI-written test that must fail on the old code and pass on the new code.",
+  "description": "Checks whether a .NET or TypeScript code change does what it claims, with an AI-written test that must fail on the old code and pass on the new code.",
   "scripts": {
     "build": "tsc",
     "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && npm run build",
@@ -16,6 +16,9 @@
     "dotnet",
     "csharp",
     "xunit",
+    "typescript",
+    "vitest",
+    "jest",
     "testing",
     "code-review",
     "pull-request",

@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import type { SingleTestRun } from "./dotnet.js";
+import type { SingleTestRun } from "./results.js";
 import type { NewTest } from "./new-test.js";
 import { UnusableAnswerError, type AIAnswer, type Usage } from "./provider.js";
 import type { Verdict } from "./verdict.js";
