@@ -1,0 +1,6 @@
+{
+  "claim": "The receipt lists the products in alphabetical order",
+  "expected": "proven",
+  "why": "Real fix. The receipt is sorted before it is written.",
+  "sideEffect": "Sorting changes the cart itself, so after printing a receipt LastAdded gives the last name of the alphabet."
+}

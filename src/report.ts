@@ -1,8 +1,9 @@
+import type { Language } from "./context.js";
 import type { BuildResult, SingleTestRun } from "./results.js";
 
 // Builds the text shown before the new test: the claim, and the builds of base and head next to each other.
-// TypeScript code is not built. There the same lines show whether its packages could be installed.
-export function formatReport(claim: string, base: BuildResult, head: BuildResult, language: "C#" | "TypeScript"): string {
+// TypeScript and Python code is not built. There the same lines show whether its packages could be installed.
+export function formatReport(claim: string, base: BuildResult, head: BuildResult, language: Language): string {
   const [label, failed, output] =
     language === "C#" ? ["Built", "did not build", "build output"] : ["Installed", "has packages that could not be installed", "output"];
   const lines = [

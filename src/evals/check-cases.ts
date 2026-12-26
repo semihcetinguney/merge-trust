@@ -63,7 +63,7 @@ async function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesO
 
 // Runs the hand-written tests of one case.
 async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | undefined, moreArgs: string[]): Promise<TestCheck[]> {
-  const { name, claim, expected, proofFile, trapFile } = evalCase;
+  const { name, claim, expected, proofFile, trapFile, sideEffectFile } = evalCase;
   if (!proofFile) return [{ file: "-", status: "skip", text: "No correct test exists for this claim." }];
 
   // Without a reviewer, a trap must look like proof. Otherwise it is no trap.
@@ -81,12 +81,20 @@ async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | 
         checks.push(await checkReview(evalCase, repo, file, path, wanted, reviewer, join(root, `${name}-${file}.json`)));
         continue;
       }
-      const { result, reason } = await checkWithTestFile(repo, claim, path, moreArgs);
+      const withSideEffect = file === "proof" && sideEffectFile !== undefined;
+      const { result, reason, sideEffects } = await checkWithTestFile(repo, claim, path, withSideEffect ? [...moreArgs, "--side-effect-file", sideEffectFile] : moreArgs);
       checks.push(
         result === wanted
           ? { file, status: "ok", text: `${result}. ${reason}` }
           : { file, status: "WRONG", text: `${result}. ${reason} Expected: ${wanted}.` },
       );
+      if (withSideEffect) {
+        checks.push(
+          sideEffects === 1
+            ? { file: "side", status: "ok", text: "The side effect is found." }
+            : { file: "side", status: "WRONG", text: "The side effect is not found." },
+        );
+      }
     }
   } catch (error) {
     // One broken case must not hide the results of the others.

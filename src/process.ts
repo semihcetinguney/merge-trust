@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { PROVIDERS } from "./providers.js";
+import { GITHUB_TOKEN_NAME } from "./pull-request.js";
 import type { SingleTestRun } from "./results.js";
 import type { Workspace } from "./workspace.js";
 
@@ -29,7 +30,8 @@ const MAX_OUTPUT_LENGTH = 64 * 1024 * 1024;
 // The programs that are running now.
 const running = new Set<number>();
 
-const NO_API_KEYS = Object.fromEntries(Object.values(PROVIDERS).map((provider) => [provider.apiKeyName, undefined]));
+// Added to the variables of a program, this takes away every key that MergeTrust uses.
+export const NO_KEYS = Object.fromEntries([...Object.values(PROVIDERS).map((provider) => provider.apiKeyName), GITHUB_TOKEN_NAME].map((name) => [name, undefined]));
 
 // Starts the clock and returns a function that runs programs in the workspace.
 // Each program gets whatever is left of the time limit.
@@ -87,8 +89,8 @@ export function runProgram(
     // With a shell, Node wants the whole command as one text.
     const child = spawn(shell ? [command, ...args].join(" ") : command, shell ? [] : args, {
       cwd,
-      // The code under test runs with these variables, so it must not get any API key.
-      env: { ...env, ...NO_API_KEYS },
+      // The code under test runs with these variables, so it must not get any API key or token.
+      env: { ...env, ...NO_KEYS },
       shell,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       // On Linux and macOS, a separate process group lets us stop the program and everything it started.

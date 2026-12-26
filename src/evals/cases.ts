@@ -9,6 +9,7 @@ const EVALS_DIR = fileURLToPath(new URL("../../evals/", import.meta.url));
 const TEMPLATE_DIR = join(EVALS_DIR, "template");
 const OTHER_TESTS_DIR = join(EVALS_DIR, "other-tests");
 const TYPESCRIPT_DIR = join(EVALS_DIR, "typescript");
+const PYTHON_DIR = join(EVALS_DIR, "python");
 const CASES_DIR = join(EVALS_DIR, "cases");
 
 // The content of a case.json. Only the claim is ever sent to the AI.
@@ -16,11 +17,14 @@ const CaseInfo = z.strictObject({
   claim: z.string(),
   expected: z.enum(["proven", "not proven", "couldn't test"]), // the right verdict
   why: z.string(), // why that is the right verdict
-  trap: z.string().optional(), // what is wrong with trap.cs, trap.ts or trap.tsx
+  trap: z.string().optional(), // what is wrong with trap.cs, or trap.ts, trap.tsx or trap.py
+  sideEffect: z.string().optional(), // what the fix broke next to its claim, which side-effect.cs, .ts, .tsx or .py shows
   // What the shop has instead of its xUnit tests: a folder in evals/other-tests.
   tests: z.enum(["nunit", "mstest", "none"]).optional(),
   // For a case in TypeScript: the shop with these tests, a folder in evals/typescript.
   typescript: z.enum(["vitest", "jest", "angular", "react"]).optional(),
+  // For a case in Python: the shop with these tests, a folder in evals/python.
+  python: z.enum(["pytest", "unittest"]).optional(),
 });
 
 // A code change with a claim, for which the right verdict is known.
@@ -29,6 +33,7 @@ export interface EvalCase extends z.infer<typeof CaseInfo> {
   dir: string;
   proofFile: string | undefined; // a correct test for the claim
   trapFile: string | undefined; // a weak test that looks like proof for a fake fix
+  sideEffectFile: string | undefined; // a test for what the fix broke
 }
 
 // Reads all cases, or only those with the given names.
@@ -51,8 +56,15 @@ async function loadCase(name: string): Promise<EvalCase> {
   }
 
   const optionalFile = (file: string) => (existsSync(join(dir, file)) ? join(dir, file) : undefined);
-  const ending = info.typescript === "react" ? "tsx" : info.typescript ? "ts" : "cs";
-  const evalCase = { ...info, name, dir, proofFile: optionalFile(`proof.${ending}`), trapFile: optionalFile(`trap.${ending}`) };
+  const ending = info.typescript === "react" ? "tsx" : info.typescript ? "ts" : info.python ? "py" : "cs";
+  const evalCase = {
+    ...info,
+    name,
+    dir,
+    proofFile: optionalFile(`proof.${ending}`),
+    trapFile: optionalFile(`trap.${ending}`),
+    sideEffectFile: optionalFile(`side-effect.${ending}`),
+  };
 
   // A case without a correct test would otherwise be skipped without anyone noticing.
   if ((evalCase.proofFile === undefined) !== (info.expected === "couldn't test")) {
@@ -61,6 +73,11 @@ async function loadCase(name: string): Promise<EvalCase> {
   if ((evalCase.trapFile === undefined) !== (info.trap === undefined)) {
     throw new Error(`${name} needs both a trap.${ending} and a "trap" text in case.json, or neither.`);
   }
+  if ((evalCase.sideEffectFile === undefined) !== (info.sideEffect === undefined)) {
+    throw new Error(`${name} needs both a side-effect.${ending} and a "sideEffect" text in case.json, or neither.`);
+  }
+  // Side effects are only looked for after a proven claim.
+  if (evalCase.sideEffectFile && info.expected !== "proven") throw new Error(`${name} can only have a side effect when its claim is right.`);
   return evalCase;
 }
 
@@ -77,10 +94,10 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
   };
   for (const [name, value] of Object.entries(settings)) await git(dir, ["config", name, value]);
 
-  const sourceDir = evalCase.typescript ? join(dir, "src") : join(dir, "src", "Shop");
-  await cp(evalCase.typescript ? join(TYPESCRIPT_DIR, evalCase.typescript) : TEMPLATE_DIR, dir, {
+  const [template, sourceDir] = foldersOf(evalCase, dir);
+  await cp(template, dir, {
     recursive: true,
-    filter: (path) => basename(path) !== "node_modules", // when someone installed the packages there
+    filter: (path) => !["node_modules", "__pycache__"].includes(basename(path)), // when someone ran the tests there
   });
   if (evalCase.tests) {
     await rm(join(dir, "tests"), { recursive: true });
@@ -91,6 +108,13 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
 
   await cp(join(evalCase.dir, "head"), sourceDir, { recursive: true });
   await commit(dir, "New code");
+}
+
+// The shop to start from, and where its code is in the repository `dir`.
+function foldersOf({ typescript, python }: EvalCase, dir: string): [template: string, source: string] {
+  if (typescript) return [join(TYPESCRIPT_DIR, typescript), join(dir, "src")];
+  if (python) return [join(PYTHON_DIR, python), python === "pytest" ? join(dir, "src", "shop") : join(dir, "shop")];
+  return [TEMPLATE_DIR, join(dir, "src", "Shop")];
 }
 
 async function commit(dir: string, message: string): Promise<void> {

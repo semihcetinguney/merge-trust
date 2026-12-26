@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { SourceFile } from "./context.js";
+import type { Language, SourceFile } from "./context.js";
 import { runSingleTest, type TestLocation } from "./dotnet.js";
 import type { SingleTestRun } from "./results.js";
 import type { TestProposal } from "./test-writer.js";
@@ -31,33 +31,41 @@ export function csharpProject(file: SourceFile, locate: (workspace: Workspace) =
   };
 }
 
-// Tests in TypeScript have no class.
-export function isTypeScript(test: NewTest): boolean {
-  return test.className === undefined;
+// The language of a test file. Any other ending is read as C#, which then gives a clear error.
+export function languageOfFile(path: string): Language {
+  if (/\.py$/i.test(path)) return "Python";
+  return /\.[cm]?tsx?$/i.test(path) ? "TypeScript" : "C#";
 }
 
-// Reads a test from a .cs or TypeScript file, to use instead of asking the AI.
+// Reads a test from a .cs, TypeScript or Python file, to use instead of asking the AI.
 // A simple text search is enough, because the file must hold only one test.
 export async function readTestFile(path: string): Promise<NewTest> {
   let code: string;
   try {
     code = (await readFile(path, "utf8")).replace(/^\uFEFF/, "");
   } catch (error) {
-    throw new Error(`Could not read --test-file: ${(error as Error).message}`);
+    throw new Error(`Could not read the test file: ${(error as Error).message}`);
+  }
+
+  const language = languageOfFile(path);
+  if (language === "Python") {
+    const tests = [...code.matchAll(/^[ \t]*(?:async[ \t]+)?def[ \t]+(test\w*)[ \t]*\(/gm)];
+    if (tests.length !== 1) throw new Error(`A test file must contain exactly one function whose name starts with test: ${path}`);
+    return { testName: tests[0][1], code };
   }
 
   // Comments could mention a class or a [Fact], so they are left out of the search.
   const source = code.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
-  if (/\.[cm]?tsx?$/i.test(path)) {
+  if (language === "TypeScript") {
     const tests = [...source.matchAll(/(?<![.\w])(?:test|it)(?:\.\w+)*\s*\(\s*(?:(["'`])(.*?)\1)?/g)];
-    if (tests.length !== 1 || !tests[0][2]) throw new Error(`--test-file must contain exactly one test(...) or it(...) with a name: ${path}`);
+    if (tests.length !== 1 || !tests[0][2]) throw new Error(`A test file must contain exactly one test(...) or it(...) with a name: ${path}`);
     return { testName: tests[0][2], code };
   }
   const classes = [...source.matchAll(/\bclass\s+(\w+)/g)];
   const facts = [...source.matchAll(/\[Fact\b/g)];
   const methods = [...source.matchAll(/\[Fact\b[^{;]*?\b(?:void|Task)\s+(\w+)\s*\(/g)];
   if (classes.length !== 1 || facts.length !== 1 || methods.length !== 1) {
-    throw new Error(`--test-file must contain exactly one class with one [Fact] method: ${path}`);
+    throw new Error(`A test file must contain exactly one class with one [Fact] method: ${path}`);
   }
   return { className: classes[0][1], testName: methods[0][1], code };
 }
@@ -74,7 +82,7 @@ export function testProblem(test: NewTest): string | undefined {
   return bad === undefined ? undefined : `The test has a name that is not a plain C# name: ${JSON.stringify(bad)}.`;
 }
 
-// Returns Class.Method, which selects the test in dotnet. In TypeScript the test runs by its file, so there the name is only shown.
+// Returns Class.Method, which selects the test in dotnet. In TypeScript and Python the test runs by its file, so there the name is only shown.
 export function newTestName(test: NewTest): string {
   const problem = testProblem(test);
   if (problem) throw new Error(problem);
@@ -87,7 +95,7 @@ export async function runNewTest(
   workspace: Workspace,
   project: TestProject,
   test: NewTest,
-  tryNumber: number,
+  runName: string, // different for every run in the same workspace
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
   const file = project.newFile(workspace);
@@ -98,7 +106,7 @@ export async function runNewTest(
   }
 
   // A new folder for every try, so that a result of an earlier test is never read again.
-  const resultsDir = workspace.path.join(workspace.dir, "..", `${workspace.name}-new-test-results-${tryNumber}`);
+  const resultsDir = workspace.path.join(workspace.dir, "..", `${workspace.name}-new-test-results-${runName}`);
   try {
     return await project.run(workspace, test, resultsDir, timeoutSeconds);
   } finally {

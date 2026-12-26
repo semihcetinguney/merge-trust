@@ -13,9 +13,10 @@ export const LONG_PATHS = ["-c", "core.longpaths=true"];
 // Runs one git command inside `repo` and returns its output without the trailing newline.
 // execFile passes the arguments straight to git, with no shell in between,
 // so refs such as HEAD~1 or main^{commit} reach git unchanged.
-export async function git(repo: string, args: string[]): Promise<string> {
+// `env` holds extra environment variables, for what must not be visible in the arguments.
+export async function git(repo: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", [...LONG_PATHS, "-C", repo, ...args], { maxBuffer: MAX_OUTPUT_BYTES });
+    const { stdout } = await execFileAsync("git", [...LONG_PATHS, "-C", repo, ...args], { maxBuffer: MAX_OUTPUT_BYTES, env: { ...process.env, ...env } });
     return stdout.trim();
   } catch (error) {
     const stderr = (error as { stderr?: string }).stderr?.trim();

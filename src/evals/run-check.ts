@@ -2,23 +2,22 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { CheckResult } from "../check-result.js";
-import { PROVIDERS } from "../providers.js";
+import { NO_KEYS } from "../process.js";
 import type { Verdict } from "../verdict.js";
 
 const ROOT_DIR = fileURLToPath(new URL("../../", import.meta.url));
 const CLI_FILE = fileURLToPath(new URL("../cli.ts", import.meta.url));
 
-const NO_API_KEYS = Object.fromEntries(Object.values(PROVIDERS).map((provider) => [provider.apiKeyName, undefined]));
-
 // Runs `mergetrust check` on an eval repository with a test from a file, just as a user would.
 // It gets no API key, so it can never cost anything.
-export async function checkWithTestFile(repo: string, claim: string, testFile: string, moreArgs: string[]): Promise<Verdict> {
-  const output = await runCheck(repo, claim, ["--test-file", testFile, ...moreArgs], { ...process.env, ...NO_API_KEYS });
+export async function checkWithTestFile(repo: string, claim: string, testFile: string, moreArgs: string[]): Promise<Verdict & { sideEffects: number }> {
+  const output = await runCheck(repo, claim, ["--test-file", testFile, ...moreArgs], { ...process.env, ...NO_KEYS });
 
   // Read from the text, because exit code 2 can mean "couldn't test" but also an error.
   const match = output.match(/^Verdict: (proven|not proven|couldn't test)\. (.*)$/m);
   if (!match) throw new Error(`mergetrust check gave no verdict:\n${output.trimEnd()}`);
-  return { result: match[1] as Verdict["result"], reason: match[2].trim() };
+  const sideEffects = Number(output.match(/^Side effects: (\d+) found\.$/m)?.[1] ?? 0);
+  return { result: match[1] as Verdict["result"], reason: match[2].trim(), sideEffects };
 }
 
 // Runs `mergetrust check` on an eval repository with an AI, chosen by `aiArgs`. This costs money.

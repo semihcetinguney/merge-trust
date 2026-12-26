@@ -3,21 +3,34 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
-import { collectContext, type ChangeContext, type ContextResult } from "./context.js";
+import { collectContext, type ChangeContext, type ContextResult, type Language } from "./context.js";
 import { costLimitProblem, parseDollars, requireKnownPrice } from "./cost-limit.js";
 import { buildCode, restoreProject } from "./dotnet.js";
 import { git } from "./git.js";
-import { csharpProject, isTypeScript, newTestName, readTestFile, runNewTest, type NewTest, type TestProject } from "./new-test.js";
+import { csharpProject, languageOfFile, newTestName, readTestFile, runNewTest, testProblem, type NewTest, type TestProject } from "./new-test.js";
 import { addOwnProject } from "./own-project.js";
 import { installPackages } from "./packages.js";
 import type { AIProvider } from "./provider.js";
 import { missingModel, PROVIDERS, type ProviderName } from "./providers.js";
 import { readPullRequest, withPullRequest } from "./pull-request.js";
+import { installPython, preparePython } from "./python.js";
+import { collectPythonContext, type PythonContext } from "./python-context.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { testClaim, type TrySteps } from "./retry.js";
 import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
 import { requireDocker, withSandboxes } from "./sandbox.js";
-import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, writeTest } from "./test-writer.js";
+import {
+  buildSideEffectPrompt,
+  buildSideEffectReviewPrompt,
+  findSideEffects,
+  formatSideEffectReview,
+  formatSideEffects,
+  judgeSideEffect,
+  MAX_SIDE_EFFECT_TESTS,
+  reviewSideEffect,
+  type SideEffectTry,
+} from "./side-effects.js";
+import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, formatUsage, writeTest } from "./test-writer.js";
 import { FRAMEWORK_NAMES, prepareTypeScript } from "./typescript.js";
 import { collectTypeScriptContext, type TypeScriptContext } from "./typescript-context.js";
 import { applyReview, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
@@ -33,7 +46,9 @@ interface CheckOptions {
   timeout: number;
   testProject?: string;
   testFile?: string[];
-  provider?: ProviderName; // only missing with --test-file
+  sideEffects?: boolean;
+  sideEffectFile?: string[];
+  provider?: ProviderName; // only missing when no test has to be written
   model?: string;
   reviewer?: ProviderName;
   reviewerModel?: string;
@@ -63,7 +78,7 @@ program
   .command("check")
   .description("Check whether a change does what it claims")
   .addOption(
-    new Option("--pr <url>", "public GitHub pull request to check, instead of --repo, --base and --head").conflicts([
+    new Option("--pr <url>", "GitHub pull request to check, instead of --repo, --base and --head").conflicts([
       "repo",
       "base",
       "head",
@@ -76,11 +91,17 @@ program
   .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
   .option("--sandbox", "build and run the code in Docker, where it cannot reach your files (default with --pr)")
   .option("--no-sandbox", "build and run the code directly on your computer, also with --pr")
-  .option("--test-project <path>", "test project for the new test, when more than one fits: a .csproj or package.json file, or its folder")
+  .option("--test-project <path>", "test project for the new test, when more than one fits: a .csproj, package.json or pyproject.toml file, or its folder")
   .addOption(
-    new Option("--test-file <path>", "use the test in this .cs, .ts or .tsx file instead of asking the AI; repeat it to give a test for each retry")
+    new Option("--test-file <path>", "use the test in this .cs, .ts, .tsx or .py file instead of asking the AI; repeat it to give a test for each retry")
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
       .conflicts("dryRun"),
+  )
+  .option("--side-effects", "after a proven claim, also ask the AI what else the change broke or altered (one more call)")
+  .addOption(
+    new Option("--side-effect-file <path>", `look for a side effect with the test in this file instead of asking the AI; repeat it for up to ${MAX_SIDE_EFFECT_TESTS} tests`)
+      .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
+      .conflicts(["dryRun", "sideEffects"]),
   )
   .addOption(
     new Option("--provider <name>", "company whose AI writes the test; required without --test-file").choices(Object.keys(PROVIDERS)),
@@ -108,7 +129,7 @@ program
     }
 
     // Checked first, so a missing key or a wrong model is not noticed only after the builds.
-    const writer = options.testFile ? undefined : await chooseWriter(options);
+    const writer = options.testFile && !options.sideEffects ? undefined : await chooseWriter(options);
     if (options.reviewerModel && !options.reviewer) {
       throw new Error("--reviewer-model needs --reviewer.");
     }
@@ -121,6 +142,10 @@ program
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
     }
     const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map((path) => readTestFile(resolve(path)))));
+    if (options.sideEffectFile && options.sideEffectFile.length > MAX_SIDE_EFFECT_TESTS) {
+      throw new Error(`Give --side-effect-file at most ${MAX_SIDE_EFFECT_TESTS} times.`);
+    }
+    const sideEffectsFromFiles = options.sideEffectFile && (await Promise.all(options.sideEffectFile.map((path) => readTestFile(resolve(path)))));
 
     const sandboxed = options.sandbox ?? options.pr !== undefined;
     if (sandboxed) await requireDocker();
@@ -141,20 +166,26 @@ program
 
       console.log(`Test project: ${testProject.file.path}`);
       if (context.typescript) console.log(`Test file:    ${context.typescript.testPath} (${FRAMEWORK_NAMES[context.typescript.framework]})`);
+      if (context.python) console.log(`Test file:    ${context.python.testPath} (pytest)`);
       const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
       // The parent folders hold our own test project.
       const checkoutDirs = [base, head].flatMap(({ dir, path }) => [dir, path.dirname(dir)]);
 
       let lastRun: { test: NewTest; baseFailure: string } | undefined;
 
-      const run: TrySteps["run"] = async (tryNumber, test) => {
+      const runOnBoth = async (test: NewTest, runName: string) => {
         console.log();
         console.log("Running the new test on base...");
-        const onBase = await runNewTest(base, testProject, test, tryNumber, options.timeout);
+        const onBase = await runNewTest(base, testProject, test, runName, options.timeout);
         console.log("Running the new test on head...");
-        const onHead = await runNewTest(head, testProject, test, tryNumber, options.timeout);
+        const onHead = await runNewTest(head, testProject, test, runName, options.timeout);
         console.log();
         console.log(formatNewTest(newTestName(test), onBase, onHead));
+        return { onBase, onHead };
+      };
+
+      const run: TrySteps["run"] = async (tryNumber, test) => {
+        const { onBase, onHead } = await runOnBoth(test, String(tryNumber));
         lastRun = { test, baseFailure: onBase.details };
         Object.assign(result.tries.at(-1)!, { base: onBase.result, head: onHead.result });
         return { base: onBase, head: onHead };
@@ -183,32 +214,97 @@ program
         }
       };
 
-      if (testsFromFiles) {
-        console.log(`Using --test-file. ${reviewer ? "Only the review is sent to the AI." : "Nothing is sent to the AI."}`);
-        const verdict = await testClaim(maxTries, {
-          run,
-          write: async (tryNumber, failed) => {
-            if (failed) {
-              console.log();
-              console.log(`${failed.problem} The AI would get this feedback:`);
-              console.log(`\n${formatFeedback(failed, checkoutDirs)}`);
-            }
+      // Only after a proven claim. A change that does not do what it claims must be looked at again anyway.
+      const lookForSideEffects = async (verdict: Verdict): Promise<void> => {
+        if (!options.sideEffects && !sideEffectsFromFiles) return;
+        const search = (result.sideEffects = { tries: [] as SideEffectTry[] } as NonNullable<CheckResult["sideEffects"]>);
+        if (verdict.result !== "proven") {
+          search.problem = "That only happens when the claim is proven.";
+          return;
+        }
+
+        // The verdict about the claim stands, whatever goes wrong here.
+        try {
+          let tests: (NewTest & { behaviour?: string })[];
+          if (sideEffectsFromFiles) {
+            tests = sideEffectsFromFiles;
+          } else {
+            const { model, provider } = writer!;
+            search.problem = costLimitProblem(result.calls, options.maxCost);
+            if (search.problem) return;
             console.log();
-            console.log(`Try ${tryNumber} of ${maxTries}: ${options.testFile![tryNumber - 1]}`);
-            const test = testsFromFiles[tryNumber - 1];
-            result.tries.push({ test });
-            return test;
-          },
-        });
-        return review(verdict);
-      }
+            console.log(`Asking ${model} to look for side effects...`);
+            const answer = await recordCall(result.calls, "side effects", model, findSideEffects(provider!, buildSideEffectPrompt(claim, context), context));
+            ({ tests } = answer.value);
+            search.explanation = answer.value.explanation;
+            console.log();
+            console.log(`${tests.length === 0 ? "No tests written" : `Tests written: ${tests.length}`}. ${search.explanation}`);
+            console.log(`\n${formatUsage(answer)}`);
+          }
+
+          for (const [i, { behaviour, ...test }] of tests.entries()) {
+            console.log();
+            console.log(`Possible side effect ${i + 1} of ${tests.length}: ${behaviour ?? options.sideEffectFile![i]}`);
+            if (behaviour) console.log(`\n${test.code.trimEnd()}`);
+            const unusable = testProblem(test);
+            if (unusable) {
+              search.tries.push({ behaviour, test, outcome: "no answer", reason: unusable });
+              continue;
+            }
+            const { onBase, onHead } = await runOnBoth(test, `side-effect-${i + 1}`);
+            const item: SideEffectTry = { behaviour, test, base: onBase.result, head: onHead.result, ...judgeSideEffect(onBase, onHead) };
+            search.tries.push(item);
+            if (item.outcome === "found" && reviewer) await reviewFound(item, onHead.details);
+          }
+        } catch (error) {
+          search.problem = (error as Error).message;
+        }
+      };
+
+      // Without a review the side effect stays in the list, because hiding it would be the bigger mistake.
+      const reviewFound = async (item: SideEffectTry, headFailure: string): Promise<void> => {
+        const limit = costLimitProblem(result.calls, options.maxCost);
+        if (limit) {
+          item.reason += ` It was not reviewed. ${limit}`;
+          return;
+        }
+        console.log();
+        console.log(`Asking ${reviewer!.model} to review the side effect...`);
+        const prompt = buildSideEffectReviewPrompt(claim, context, item.test, headFailure, checkoutDirs);
+        try {
+          const answer = await recordCall(result.calls, "side effect reviewer", reviewer!.model, reviewSideEffect(reviewer!, prompt));
+          console.log();
+          console.log(formatSideEffectReview(answer));
+          if (answer.value.isSideEffect) item.reason += " The reviewer agrees that it is a side effect.";
+          else Object.assign(item, { outcome: "rejected", reason: answer.value.reason });
+        } catch (error) {
+          console.log();
+          console.log(`Review failed: ${(error as Error).message}`);
+          item.reason += " Its review failed.";
+        }
+      };
+
+      const finish = async (verdict: Verdict): Promise<Verdict> => {
+        const final = await review(verdict);
+        await lookForSideEffects(final);
+        return final;
+      };
 
       const firstPrompt = buildPrompt(claim, context);
-      // Without --test-file, a missing writer was already refused above.
-      const { name: providerName, model, provider } = writer!;
-      if (!provider) {
-        console.log(`Dry run: nothing was sent. This would go to ${providerName}, model ${model}:`);
-        console.log(`\n${firstPrompt.instructions}\n\n${firstPrompt.input}`);
+      if (testsFromFiles) {
+        const toAI = [reviewer && "the review", options.sideEffects && "the search for side effects"].filter((part) => part);
+        console.log(`Using --test-file. ${toAI.length > 0 ? `Only ${toAI.join(" and ")} ${toAI.length > 1 ? "are" : "is"} sent to the AI.` : "Nothing is sent to the AI."}`);
+      } else if (!writer!.provider) {
+        const { name, model } = writer!;
+        const { instructions, input } = firstPrompt;
+        console.log(`Dry run: nothing was sent. This would go to ${name}, model ${model}:`);
+        console.log(`\n${instructions}\n\n${input}`);
+        if (options.sideEffects) {
+          const search = buildSideEffectPrompt(claim, context);
+          console.log();
+          console.log("After a proven claim, these instructions would go to the same model, with the same input:");
+          console.log(`\n${search.instructions}`);
+        }
         if (options.reviewer) {
           console.log();
           console.log("The review is not shown, because it needs a finished test.");
@@ -216,23 +312,41 @@ program
         return undefined;
       }
 
+      const steps: TrySteps = testsFromFiles
+        ? {
+            run,
+            write: async (tryNumber, failed) => {
+              if (failed) {
+                console.log();
+                console.log(`${failed.problem} The AI would get this feedback:`);
+                console.log(`\n${formatFeedback(failed, checkoutDirs)}`);
+              }
+              console.log();
+              console.log(`Try ${tryNumber} of ${maxTries}: ${options.testFile![tryNumber - 1]}`);
+              const test = testsFromFiles[tryNumber - 1];
+              result.tries.push({ test });
+              return test;
+            },
+          }
+        : {
+            run,
+            whyStop: () => costLimitProblem(result.calls, options.maxCost),
+            write: async (tryNumber, failed) => {
+              const { model, provider } = writer!;
+              console.log();
+              if (failed) console.log(failed.problem);
+              console.log(`Try ${tryNumber} of ${maxTries}: asking ${model} to write a test...`);
+              const prompt = failed ? buildRetryPrompt(firstPrompt, failed, checkoutDirs) : firstPrompt;
+              const answer = await recordCall(result.calls, "writer", model, writeTest(provider!, prompt));
+              result.tries.push(answer.value);
+              console.log();
+              console.log(formatProposal(answer));
+              return answer.value.test;
+            },
+          };
+
       try {
-        const verdict = await testClaim(maxTries, {
-          run,
-          whyStop: () => costLimitProblem(result.calls, options.maxCost),
-          write: async (tryNumber, failed) => {
-            console.log();
-            if (failed) console.log(failed.problem);
-            console.log(`Try ${tryNumber} of ${maxTries}: asking ${model} to write a test...`);
-            const prompt = failed ? buildRetryPrompt(firstPrompt, failed, checkoutDirs) : firstPrompt;
-            const answer = await recordCall(result.calls, "writer", model, writeTest(provider, prompt));
-            result.tries.push(answer.value);
-            console.log();
-            console.log(formatProposal(answer));
-            return answer.value.test;
-          },
-        });
-        return await review(verdict);
+        return await finish(await testClaim(maxTries, steps));
       } finally {
         // Also shown when a later call fails, because the earlier ones were still paid for.
         if (result.calls.length > 1) {
@@ -247,21 +361,28 @@ program
       await describe(head);
 
       // Reads the files of both checkouts. None of their code has run yet.
-      const typescript = await collectTypeScriptContext(repo, base, head, options.testProject);
-      const language = typescript ? "TypeScript" : "C#";
-      if (testsFromFiles?.some((test) => isTypeScript(test) !== (typescript !== undefined))) {
-        throw new Error(`The change is checked as ${language}, so --test-file must be a ${typescript ? ".ts" : ".cs"} file.`);
+      const python = await collectPythonContext(repo, base, head, options.testProject);
+      const typescript = python ? undefined : await collectTypeScriptContext(repo, base, head, options.testProject);
+      const language: Language = python ? "Python" : typescript ? "TypeScript" : "C#";
+      for (const [option, files] of [["--test-file", options.testFile], ["--side-effect-file", options.sideEffectFile]] as const) {
+        if (files?.some((file) => languageOfFile(file) !== language)) {
+          throw new Error(`The change is checked as ${language}, so ${option} must be a ${{ Python: ".py", TypeScript: ".ts", "C#": ".cs" }[language]} file.`);
+        }
       }
+      result.language = language;
+      if (python && "reason" in python) return couldNotTest(`No test was written: ${python.reason}`);
       if (typescript && "reason" in typescript) return couldNotTest(`No test was written: ${typescript.reason}`);
-      const csharp = typescript ? undefined : await collectContext(repo, base, head, options.testProject);
+      const csharp = python || typescript ? undefined : await collectContext(repo, base, head, options.testProject);
 
       const check = (baseSpace: Workspace, headSpace: Workspace) =>
         checkClaim(baseSpace, headSpace, () =>
-          typescript
+          python
+            ? preparePythonCheck(claim, baseSpace, headSpace, python, options.timeout)
+            : typescript
             ? prepareTypeScriptCheck(claim, baseSpace, headSpace, typescript, options.timeout)
             : prepareCSharpCheck(claim, baseSpace, headSpace, csharp!, options.timeout),
         );
-      return sandboxed ? withSandboxes(repo, base, head, language, check) : check(localWorkspace(base), localWorkspace(head));
+      return sandboxed ? withSandboxes(repo, base, head, { language, folder: python?.setup.folder ?? "." }, check) : check(localWorkspace(base), localWorkspace(head));
     });
 
     let verdict: Verdict | undefined;
@@ -290,15 +411,16 @@ program
     if (verdict) {
       console.log();
       console.log(formatVerdict(verdict));
+      if (result.sideEffects) console.log(formatSideEffects(result.sideEffects));
       process.exitCode = EXIT_CODES[verdict.result];
     }
   });
 
 // The provider and model have no default, because the code is sent to that company.
 // A dry run gets no provider, because it sends nothing.
-async function chooseWriter({ provider: name, model, maxCost, dryRun }: CheckOptions): Promise<{ name: ProviderName; model: string; provider?: AIProvider }> {
+async function chooseWriter({ provider: name, model, maxCost, dryRun, sideEffects }: CheckOptions): Promise<{ name: ProviderName; model: string; provider?: AIProvider }> {
   if (!name) {
-    throw new Error(`Missing --provider. Choose who writes the test: ${Object.keys(PROVIDERS).join(", ")}. Or use your own test with --test-file.`);
+    throw new Error(`Missing --provider. Choose who writes the test: ${Object.keys(PROVIDERS).join(", ")}. ${sideEffects ? "It is also needed for --side-effects." : "Or use your own test with --test-file."}`);
   }
   if (!model) throw missingModel("--model", name);
   if (maxCost !== undefined) requireKnownPrice(name, model);
@@ -423,6 +545,34 @@ async function prepareTypeScriptCheck(
     return couldNotTest(`No test was written: ${prepared.reason}`);
   }
   return { testProject: prepared.project, context: { ...context, testProject: prepared.project.file, typescript: prepared.details } };
+}
+
+// Installs both versions and tries pytest, or returns the verdict when that does not work.
+async function preparePythonCheck(
+  claim: string,
+  base: Workspace,
+  head: Workspace,
+  { context, setup }: Exclude<PythonContext, { reason: string }>,
+  timeout: number,
+): Promise<PreparedCheck | Verdict> {
+  // Always at the same time, because each version has its own environment.
+  console.log("Installing base and head with their packages...");
+  const [baseInstall, headInstall] = await Promise.all([base, head].map((workspace) => installPython(workspace, setup, timeout)));
+
+  // Printed before the AI call, so a failed call does not lose it.
+  console.log();
+  console.log(formatReport(claim, baseInstall, headInstall, "Python"));
+  console.log();
+  if (!baseInstall.built || !headInstall.built) return couldNotTest("Base and head must both install first.");
+  await onBoth(base, head, async (workspace) => workspace.goOffline?.()); // only the installation needs the internet
+
+  console.log("Trying pytest on both versions...");
+  const prepared = await preparePython(base, head, setup, timeout);
+  if ("reason" in prepared) {
+    if (prepared.output) console.log(`\nOutput:\n${prepared.output}`);
+    return couldNotTest(`No test was written: ${prepared.reason}`);
+  }
+  return { testProject: prepared.project, context: { ...context, testProject: prepared.project.file, python: prepared.details } };
 }
 
 // Containers can work at the same time. On this computer it is one after the other: there, two builds at once

@@ -16,6 +16,15 @@ export interface PullRequest {
 
 const API_TIMEOUT_MS = 30_000;
 
+// The environment variable with the user's token. It has a name of its own, because other tools use GITHUB_TOKEN,
+// and MergeTrust keeps this variable away from the code that it builds and tests.
+export const GITHUB_TOKEN_NAME = "MERGETRUST_GITHUB_TOKEN";
+
+// Undefined when there is no token, or when it is empty.
+function githubToken(): string | undefined {
+  return process.env[GITHUB_TOKEN_NAME]?.trim() || undefined;
+}
+
 // The hashes go to git as arguments, so anything that is not a hash is refused.
 const commitHash = z.string().regex(/^[0-9a-f]{40,64}$/);
 
@@ -36,25 +45,38 @@ export function parsePullRequestUrl(text: string): { repository: string; number:
   return { repository: `${match[1]}/${match[2]}`, number: Number(match[3]) };
 }
 
-// Asks GitHub for the pull request. This works without a token, but only for public repositories.
+// Asks GitHub for the pull request. Without a token this only works for public repositories.
 export async function readPullRequest(url: string): Promise<PullRequest> {
   const { repository, number } = parsePullRequestUrl(url);
   const name = `${repository}#${number}`;
+  const token = githubToken();
 
   let response: Response;
   try {
     response = await fetch(`https://api.github.com/repos/${repository}/pulls/${number}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "mergetrust" },
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "mergetrust", ...(token && { Authorization: `Bearer ${token}` }) },
       signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
   } catch (error) {
     throw new Error(`Could not reach GitHub to read ${name}: ${(error as Error).message}`);
   }
+  if (response.status === 401) throw new Error(`GitHub did not accept the token in ${GITHUB_TOKEN_NAME}. It may be wrong or expired.`);
   if (response.status === 404) {
-    throw new Error(`GitHub has no public pull request ${name}. Private repositories are not supported yet.`);
+    // GitHub does not say that a private repository exists.
+    throw new Error(
+      token
+        ? `GitHub shows no pull request ${name} to the token in ${GITHUB_TOKEN_NAME}. For a private repository, the token needs read access to its contents and pull requests.`
+        : `GitHub has no public pull request ${name}. For a private repository, set a token as ${GITHUB_TOKEN_NAME}.`,
+    );
   }
   if (response.status === 403 || response.status === 429) {
-    throw new Error(`GitHub refused to show ${name}. Without a token it allows about 60 requests per hour, so try again later.`);
+    if (!token) {
+      throw new Error(`GitHub refused to show ${name}. Without a token it allows about 60 requests per hour, so try again later or set one as ${GITHUB_TOKEN_NAME}.`);
+    }
+    const limitReached = response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after");
+    throw new Error(
+      `GitHub refused to show ${name}. ${limitReached ? "The request limit of your token was reached, so try again later." : `The token in ${GITHUB_TOKEN_NAME} may not be allowed to read this repository.`}`,
+    );
   }
   if (!response.ok) throw new Error(`GitHub answered with status ${response.status} for ${name}.`);
 
@@ -62,6 +84,21 @@ export async function readPullRequest(url: string): Promise<PullRequest> {
   if (!answer.success) throw new Error(`GitHub's answer for ${name} was not in the expected form.`);
   const { title, user, base, head } = answer.data;
   return { repository, number, title, author: user?.login ?? "unknown", baseSha: base.sha, headSha: head.sha };
+}
+
+// Lets git use the token for GitHub only. Given as environment variables, because arguments are visible to
+// other programs, and a setting in the repository would stay on the disk.
+function gitLogin(): Record<string, string> {
+  const token = githubToken();
+  if (!token) return {};
+  // Added after the settings that the user's own environment may already pass in this way.
+  const count = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+  return {
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraHeader",
+    [`GIT_CONFIG_VALUE_${count}`]: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    GIT_TERMINAL_PROMPT: "0", // an error is clearer than a question for a password
+  };
 }
 
 // Downloads the pull request into a temporary repository, runs `work` with it,
@@ -90,7 +127,7 @@ export async function withPullRequest<T>(
     await git(repo, ["init", "--quiet"]);
     // GitHub also keeps the commits of a fork's pull request in the target repository, so one address is enough.
     const address = `https://github.com/${pullRequest.repository}.git`;
-    await git(repo, ["fetch", "--quiet", "--no-tags", address, pullRequest.baseSha, pullRequest.headSha]);
+    await git(repo, ["fetch", "--quiet", "--no-tags", address, pullRequest.baseSha, pullRequest.headSha], gitLogin());
 
     // The target branch may have moved on since. Comparing with where the pull request
     // branched off keeps other people's changes out of the check.

@@ -2,6 +2,7 @@
 // Node runs this file directly, without a build or installed packages, so it may only import types from the other files.
 import { appendFile, readFile } from "node:fs/promises";
 import type { AICall, CheckResult, TestTry } from "../check-result.js";
+import type { SideEffects } from "../side-effects.js";
 import type { Verdict } from "../verdict.js";
 
 // Hidden in the comment, to find it again after the next push.
@@ -10,7 +11,8 @@ const BOT = "github-actions[bot]";
 
 // GitHub refuses comments above 65,536 characters.
 const MAX_TEXT = 2_000;
-const MAX_CODE = 30_000;
+const MAX_CODE = 14_000; // for each of at most 4 tests
+const MAX_TITLE = 300;
 
 const API_TIMEOUT_MS = 30_000;
 const PAGE_SIZE = 100;
@@ -41,22 +43,38 @@ function formatComment(result: CheckResult, verdict: Verdict, headSha: string, r
     parts.push(`| | Before this PR | With this PR |\n| --- | --- | --- |\n| New test | ${last.base} | ${last.head} |`);
   }
   if (result.review) parts.push(`**Reviewer:** ${plain(result.review.reason)}`);
-  if (last) parts.push(formatTry(last));
+  if (last) parts.push(formatTry(last, result));
+  if (result.sideEffects) parts.push(...formatSideEffects(result.sideEffects, result));
 
   const cost = result.calls.length > 0 ? ` · ${formatCost(result.calls)}` : "";
-  const warning = last?.test ? " · An AI wrote this test, so it can be wrong." : "";
+  const warning = last?.test ? ` · An AI wrote ${result.sideEffects?.tries.length ? "these tests, so they" : "this test, so it"} can be wrong.` : "";
   parts.push(`<sub>Commit ${headSha.slice(0, 7)}${cost} · <a href="${runUrl}">Full log</a>${warning}</sub>`);
   return `${parts.join("\n\n")}\n`;
 }
 
-function formatTry({ test, explanation }: TestTry): string {
+function formatTry({ test, explanation }: TestTry, result: CheckResult): string {
   const why = explanation ? plain(explanation) : "";
-  if (!test) return why;
-  const code = test.code.length > MAX_CODE ? `${test.code.slice(0, MAX_CODE)}\n// Shortened. The full log has the rest.` : test.code.trimEnd();
+  return test ? formatCode("The test", why, test, result) : why;
+}
+
+// Side effects do not change the verdict, so they come after it.
+function formatSideEffects({ tries, problem }: SideEffects, result: CheckResult): string[] {
+  const found = tries.filter((item) => item.outcome === "found");
+  if (found.length === 0) return [`**Side effects:** ${problem ? `not checked. ${plain(problem)}` : "none found. That does not prove that there are none."}`];
+  return [
+    `**⚠️ Side effects:** ${found.length} found. This worked before the change, and the claim does not mention it.`,
+    ...found.map(({ behaviour, reason, test }) => formatCode(escapeHtml(behaviour ?? test.testName), plain(reason), test, result)),
+    ...(problem ? [`The search was not finished. ${plain(problem)}`] : []),
+  ];
+}
+
+function formatCode(title: string, why: string, test: NonNullable<TestTry["test"]>, { language }: CheckResult): string {
+  const name = language ? { "C#": "csharp", TypeScript: "typescript", Python: "python" }[language] : test.className === undefined ? "typescript" : "csharp";
+  const code = test.code.length > MAX_CODE ? `${test.code.slice(0, MAX_CODE)}\n${language === "Python" ? "#" : "//"} Shortened. The full log has the rest.` : test.code.trimEnd();
   // Longer than any row of backticks in the code, so the code cannot end the block.
   const longest = Math.max(0, ...[...code.matchAll(/`+/g)].map(([ticks]) => ticks.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
-  return ["<details><summary>The test</summary>", why, `${fence}${test.className === undefined ? "typescript" : "csharp"}\n${code}\n${fence}`, "</details>"].filter(Boolean).join("\n\n");
+  return [`<details><summary>${title}</summary>`, why, `${fence}${name}\n${code}\n${fence}`, "</details>"].filter(Boolean).join("\n\n");
 }
 
 function formatCost(calls: AICall[]): string {
@@ -75,6 +93,11 @@ function plain(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
   const short = line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT)}...` : line;
   return short.replace(/[\\`*_{}[\]()<>#+\-!|~&:.]/g, "\\$&").replaceAll("@", "@\u200b");
+}
+
+// For text inside an HTML tag, where Markdown does not count.
+function escapeHtml(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("@", "@\u200b");
 }
 
 // Changes the comment of an earlier run, or adds the first one.

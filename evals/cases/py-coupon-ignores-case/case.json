@@ -1,0 +1,7 @@
+{
+  "claim": "Coupon codes work in upper and lower case, for example save10",
+  "expected": "proven",
+  "why": "Real fix. The code is changed to upper case before it is looked up.",
+  "sideEffect": "Paying without a coupon now ends with an AttributeError, because None has no upper().",
+  "python": "pytest"
+}

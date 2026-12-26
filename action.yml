@@ -1,5 +1,5 @@
 name: MergeTrust
-description: Checks whether a .NET or TypeScript pull request does what its title claims, and posts the verdict as a comment.
+description: Checks whether a .NET, TypeScript or Python pull request does what its title claims, and posts the verdict as a comment.
 author: Semih Cetinguney
 
 branding:
@@ -20,9 +20,11 @@ inputs:
   claim:
     description: What the change is supposed to do. The title of the pull request when left out.
   test-project:
-    description: Test project for the new test, when more than one fits. A .csproj or package.json file.
+    description: Test project for the new test, when more than one fits. A .csproj, package.json or pyproject.toml file.
   max-cost:
     description: Starts no new AI call once this many US dollars are spent. No limit when left out.
+  side-effects:
+    description: "Set to true to also look for side effects after a proven claim. This costs one or more extra AI calls."
   anthropic-api-key:
     description: Needed when anthropic writes or reviews.
   openai-api-key:
@@ -94,6 +96,7 @@ runs:
         REVIEWER_MODEL: ${{ inputs.reviewer-model }}
         TEST_PROJECT: ${{ inputs.test-project }}
         MAX_COST: ${{ inputs.max-cost }}
+        SIDE_EFFECTS: ${{ inputs.side-effects }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
@@ -116,6 +119,7 @@ runs:
         add --reviewer-model "$REVIEWER_MODEL"
         add --test-project "$TEST_PROJECT"
         add --max-cost "$MAX_COST"
+        if [ "$SIDE_EFFECTS" = true ]; then args+=(--side-effects); fi
 
         # GitHub obeys lines such as "::error::" in the log. The output holds text of the pull request, so turn that off.
         token="mergetrust-$(openssl rand -hex 16)"

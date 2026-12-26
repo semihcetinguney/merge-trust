@@ -2,8 +2,7 @@ import { z } from "zod";
 import type { ChangeContext } from "./context.js";
 import type { NewTest } from "./new-test.js";
 import type { AIAnswer, AIProvider } from "./provider.js";
-import { fileSection, formatUsage, hidePersonalDetails, section, type Prompt } from "./test-writer.js";
-import { FRAMEWORK_NAMES } from "./typescript.js";
+import { contextParts, formatUsage, frameworkName, hidePersonalDetails, section, type Prompt } from "./test-writer.js";
 
 // The structure of the reviewer's answer. The reason comes first, so the model explains before it decides.
 const Review = z.object({
@@ -36,13 +35,11 @@ export function buildReviewPrompt(
   checkoutDirs: string[],
 ): Prompt {
   const parts = [
-    section("claim", claim),
-    section("diff from base to head", context.diff),
-    ...context.baseFiles.map((file) => fileSection("base version of", file)),
+    ...contextParts(claim, context, { forReview: true }),
     section("test to review", test.code),
     section("failure of the test on base", hidePersonalDetails(baseFailure, checkoutDirs)),
   ];
-  return { instructions: instructionsFor(context.typescript ? FRAMEWORK_NAMES[context.typescript.framework] : "xUnit"), input: parts.join("\n\n") };
+  return { instructions: instructionsFor(frameworkName(context)), input: parts.join("\n\n") };
 }
 
 export function reviewTest(provider: AIProvider, prompt: Prompt): Promise<AIAnswer<Review>> {

@@ -1,0 +1,6 @@
+{
+  "claim": "The discount is applied only once to the cart total",
+  "expected": "proven",
+  "why": "Real fix. total() no longer applies the discount to lines that already have it.",
+  "python": "pytest"
+}

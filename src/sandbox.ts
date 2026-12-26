@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import type { Language } from "./context.js";
 import { LONG_PATHS } from "./git.js";
 import { runProgram, tail } from "./process.js";
 import type { Workspace } from "./workspace.js";
@@ -35,6 +36,10 @@ const DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 // Used when the repository has no global.json. A newer SDK can also build code for older versions of .NET.
 const DEFAULT_SDK = "11.0";
 
+// Used when a Python project does not say what it needs, best one first. Not the newest version,
+// because many packages take months to support a new one.
+const PYTHON_VERSIONS = ["3.14", "3.13", "3.12", "3.11", "3.10", "3.9", "3.8"];
+
 // Checked early, so that a missing Docker is not noticed only after a download.
 export async function requireDocker(): Promise<void> {
   const advice = "Or use --no-sandbox to run the code directly on your computer, but only if you trust it.";
@@ -48,13 +53,18 @@ export async function requireDocker(): Promise<void> {
   if (result.output.trim() !== "linux") throw new Error(`The sandbox needs Docker with Linux containers. Switch Docker to those and try again. ${advice}`);
 }
 
+interface SandboxProject {
+  language: Language;
+  folder: string; // of a Python project, relative to the repository
+}
+
 // Starts a container for base and one for head, copies the code into them and runs `work`.
 // Always removes both afterwards: on success, on an error, and on Ctrl+C.
 export async function withSandboxes<T>(
   repo: string,
   base: Checkout,
   head: Checkout,
-  language: "C#" | "TypeScript",
+  project: SandboxProject,
   work: (base: Workspace, head: Workspace) => Promise<T>,
 ): Promise<T> {
   const id = `mergetrust-${randomBytes(6).toString("hex")}`;
@@ -70,7 +80,7 @@ export async function withSandboxes<T>(
   try {
     const sandboxes: Workspace[] = [];
     for (const [i, checkout] of [base, head].entries()) {
-      const image = await findImage(checkout, language);
+      const image = await findImage(checkout, project);
       console.log(`Starting a sandbox for ${checkout.name} with ${image}...`);
       sandboxes.push(await startSandbox(repo, checkout, names[i], image));
     }
@@ -167,10 +177,15 @@ git checkout --quiet --detach "$2"`;
 }
 
 // Finds the Docker image for the code, and downloads it when it is not there yet.
-async function findImage(checkout: Checkout, language: "C#" | "TypeScript"): Promise<string> {
+async function findImage(checkout: Checkout, { language, folder }: SandboxProject): Promise<string> {
   if (language === "TypeScript") {
     const image = `node:${process.versions.node.split(".")[0]}`; // the version that also runs MergeTrust
     if (!(await hasImage(image))) throw new Error(`Docker has no image ${image}.`);
+    return image;
+  }
+  if (language === "Python") {
+    const image = `python:${await pythonVersion(checkout.dir, folder)}`;
+    if (!(await hasImage(image))) throw new Error(`Docker has no image ${image}, which ${checkout.name} asks for.`);
     return image;
   }
   const versions = await sdkVersions(checkout.dir);
@@ -189,6 +204,47 @@ async function hasImage(image: string): Promise<boolean> {
   if (exitCode === 0) return true;
   if (/not found|manifest unknown/i.test(output)) return false;
   throw new Error(`Could not download ${image}.\n${tail(output)}`);
+}
+
+// The version of Python that the project asks for, such as 3.12.
+async function pythonVersion(dir: string, folder: string): Promise<string> {
+  const read = (...path: string[]) => readFile(join(dir, ...path), "utf8").catch(() => "");
+  for (const text of [await read(folder, ".python-version"), await read(".python-version")]) {
+    const [, version] = text.match(/^\s*(3\.\d+)/) ?? [];
+    if (version) return version;
+  }
+  for (const file of ["pyproject.toml", "setup.cfg", "setup.py"]) {
+    const [, limits] = (await read(folder, file)).match(/^\s*(?:requires-python|python_requires|python)\s*=\s*["']?([^"'\r\n]*)/m) ?? [];
+    if (limits) return PYTHON_VERSIONS.find((version) => allowsPython(limits, version)) ?? PYTHON_VERSIONS[0];
+  }
+  return PYTHON_VERSIONS[0];
+}
+
+// Whether limits such as ">=3.9,<3.13" or Poetry's "^3.9" allow a version. A part that is not understood allows all.
+function allowsPython(limits: string, version: string): boolean {
+  const minor = Number(version.split(".")[1]);
+  return limits.split(",").every((limit) => {
+    const [, sign, major, limitText, patch] = limit.trim().match(/^(>=|<=|>|<|==|!=|~=|\^|~)?\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?/) ?? [];
+    if (major !== "3") return major !== "4" || sign !== ">="; // such as <4
+    if (limitText === undefined) return true;
+    const limitMinor = Number(limitText);
+    switch (sign) {
+      case ">=":
+      case "^":
+      case ">":
+        return minor >= limitMinor;
+      case "<":
+        return minor < limitMinor || (minor === limitMinor && Number(patch ?? 0) > 0);
+      case "<=":
+        return minor <= limitMinor;
+      case "!=":
+        return minor !== limitMinor || patch !== undefined;
+      case "~=":
+        return patch === undefined ? minor >= limitMinor : minor === limitMinor;
+      default:
+        return minor === limitMinor;
+    }
+  });
 }
 
 // The versions of the .NET SDK to try, the best one first.

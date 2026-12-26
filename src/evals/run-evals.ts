@@ -13,7 +13,7 @@ import { formatCost, hidePersonalDetails } from "../test-writer.js";
 import { createRepo, loadCases, type EvalCase } from "./cases.js";
 import { CASES_AT_ONCE, createTempRoot, forEachCase } from "./parallel.js";
 import { checkWithAI } from "./run-check.js";
-import { formatScore, score, type Score } from "./score.js";
+import { formatScore, score, scoreSideEffects, type Score, type SideEffectScore } from "./score.js";
 
 const ROOT_DIR = fileURLToPath(new URL("../../", import.meta.url));
 const RESULTS_DIR = join(ROOT_DIR, "evals", "results");
@@ -24,6 +24,7 @@ interface EvalOptions {
   reviewer?: ProviderName;
   reviewerModel?: string;
   maxCost: number;
+  sideEffects?: boolean;
 }
 
 interface ModelChoice {
@@ -34,6 +35,7 @@ interface ModelChoice {
 interface CaseResult extends CheckResult {
   name: string;
   expected: EvalCase["expected"];
+  expectedSideEffect?: string; // what the fix broke, for a case that has one
   costUsd: number;
 }
 
@@ -49,6 +51,7 @@ interface EvalRun {
   costUsd: number;
   score: Score;
   scoreBeforeReview?: Score; // only with a reviewer: the same tests, judged without it
+  sideEffectScore?: SideEffectScore; // only with --side-effects
   notRun: string[]; // cases that were not started, because the cost limit was reached
   cases: CaseResult[];
 }
@@ -62,6 +65,7 @@ const program = new Command()
   .addOption(new Option("--reviewer <name>", "also let a second AI call check tests that look like proof").choices(Object.keys(PROVIDERS)))
   .option("--reviewer-model <id>", "model that reviews the tests; required with --reviewer")
   .option("--max-cost <dollars>", "start no new case once this much is spent", parseDollars, 1)
+  .option("--side-effects", "also look for side effects after a proven claim (one or more extra calls)")
   .action(runEvals);
 
 async function runEvals(names: string[], options: EvalOptions): Promise<void> {
@@ -105,11 +109,13 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
       run.notRun.push(evalCase.name);
       return;
     }
-    const result = await runCase(evalCase, root, writer, reviewer);
+    const result = await runCase(evalCase, root, writer, reviewer, options.sideEffects ? ["--side-effects"] : []);
     run.cases.push(result);
     run.costUsd += result.costUsd;
     updateScores(run);
+    if (options.sideEffects) updateSideEffectScore(run);
     console.log(formatCase(result, width));
+    for (const line of sideEffectLines(result)) console.log(`${" ".repeat(7)}${line}`);
     await (saving = saving.then(() => writeFile(file, toJson(run))));
   });
 
@@ -119,6 +125,11 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   const errors = run.cases.filter((c) => c.error).length;
   console.log();
   console.log(formatScore(run.score, run.scoreBeforeReview));
+  if (run.sideEffectScore) {
+    const { found, withSideEffect, falseAlarms, withoutSideEffect } = run.sideEffectScore;
+    console.log(`${"Side effects found:".padEnd(28)}${found} of ${withSideEffect}`);
+    console.log(`${"Side effects that are not:".padEnd(28)}${falseAlarms} of ${withoutSideEffect}`);
+  }
   if (errors > 0) console.log(`${"Errors, not counted above:".padEnd(28)}${errors}`);
   if (run.notRun.length > 0) console.log(`Not run, because the cost limit was reached: ${run.notRun.join(", ")}`);
   console.log(`${"Cost:".padEnd(28)}${formatCost(run.costUsd)}`);
@@ -144,13 +155,14 @@ async function runCase(
   root: string,
   writer: ModelChoice,
   reviewer: ModelChoice | undefined,
+  moreArgs: string[],
 ): Promise<CaseResult> {
   const { name, claim, expected } = evalCase;
   let result: CheckResult;
   try {
     const repo = join(root, name);
     await createRepo(evalCase, repo);
-    const args = ["--provider", writer.provider, "--model", writer.model];
+    const args = ["--provider", writer.provider, "--model", writer.model, ...moreArgs];
     if (reviewer) args.push("--reviewer", reviewer.provider, "--reviewer-model", reviewer.model);
     result = await checkWithAI(repo, claim, args, join(root, `${name}.json`));
   } catch (error) {
@@ -165,6 +177,7 @@ async function runCase(
   return {
     name,
     expected,
+    expectedSideEffect: evalCase.sideEffect,
     costUsd: totalCost(result.calls) ?? 0,
     ...result,
     calls: result.calls.map((call) => (call.error ? { ...call, error: hide(call.error) } : call)),
@@ -178,6 +191,20 @@ function updateScores(run: EvalRun): void {
   );
   run.score = score(judged.map((c) => ({ expected: c.expected, actual: c.final })));
   if (run.reviewer) run.scoreBeforeReview = score(judged.map((c) => ({ expected: c.expected, actual: c.before })));
+}
+
+// Only searches that were finished count.
+function updateSideEffectScore(run: EvalRun): void {
+  const searched = run.cases.filter((c) => c.sideEffects && !c.sideEffects.problem);
+  run.sideEffectScore = scoreSideEffects(
+    searched.map((c) => ({ hasSideEffect: c.expectedSideEffect !== undefined, reported: c.sideEffects!.tries.some((item) => item.outcome === "found") })),
+  );
+}
+
+function sideEffectLines({ sideEffects, expectedSideEffect }: CaseResult): string[] {
+  const found = sideEffects?.tries.filter((item) => item.outcome === "found") ?? [];
+  const lines = found.map(({ behaviour, test }) => `Side effect: ${behaviour ?? test.testName}`);
+  return sideEffects && expectedSideEffect ? [...lines, `Expected:    ${expectedSideEffect}`] : lines;
 }
 
 function formatCase({ name, expected, verdict, error, costUsd }: CaseResult, width: number): string {

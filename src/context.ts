@@ -4,6 +4,8 @@ import { isAbsolute, join, posix, relative } from "node:path";
 import { git } from "./git.js";
 import type { Checkout } from "./worktrees.js";
 
+export type Language = "C#" | "TypeScript" | "Python";
+
 export interface SourceFile {
   path: string; // relative to the repository, with forward slashes
   text: string;
@@ -13,11 +15,12 @@ export interface SourceFile {
 export interface ChangeContext {
   diff: string; // code and project files only
   baseFiles: SourceFile[]; // the changed code files, as they were before the change; without files that hold tests
-  testProject: SourceFile; // the .csproj or package.json the new test will belong to
+  testProject: SourceFile; // the .csproj, package.json or Python project the new test will belong to
   exampleTest: SourceFile | undefined; // an existing test, to copy the style from
   // Only when the test project is MergeTrust's own: the repository's test projects that it can use.
   ownProject?: { helperProjects: string[] };
   typescript?: TypeScriptDetails; // only for a TypeScript change
+  python?: PythonDetails; // only for a Python change
 }
 
 // What the AI needs to know to write a test in TypeScript.
@@ -27,6 +30,12 @@ export interface TypeScriptDetails {
   testImport: string | undefined; // the package that test and expect come from; undefined when they are global
   tsconfig: SourceFile | undefined;
   ui: UiDetails | undefined; // only when the change is in Angular or React code
+}
+
+// What the AI needs to know to write a test in Python.
+export interface PythonDetails {
+  testPath: string; // where the new test is saved
+  fixtures: SourceFile[]; // the conftest.py files that apply to it
 }
 
 // What the AI needs to know to test a component.
@@ -50,7 +59,7 @@ export type TestProjectChoice = { existing: SourceFile } | { own: ProjectReferen
 
 // Either the context and the test project, or the reason why no test can be written.
 export type ContextResult =
-  | { context: Omit<ChangeContext, "testProject" | "ownProject" | "typescript">; testProject: TestProjectChoice }
+  | { context: Omit<ChangeContext, "testProject" | "ownProject" | "typescript" | "python">; testProject: TestProjectChoice }
   | { reason: string };
 
 interface Project extends SourceFile {
@@ -188,7 +197,7 @@ function isTestProject(project: Project): boolean {
 
 // The project in the nearest folder above the file.
 function ownerOf(projects: Project[], path: string): Project | undefined {
-  const folder = (p: Project) => (posix.dirname(p.path) === "." ? "" : `${posix.dirname(p.path)}/`);
+  const folder = (p: Project) => folderOf(p.path);
   return projects
     .filter((p) => path.startsWith(folder(p)))
     .sort((a, b) => folder(b).length - folder(a).length)[0];
@@ -247,6 +256,19 @@ export async function listFiles(dir: string, args: string[]): Promise<string[]> 
 // Project files are mostly written on Windows, where upper and lower case are the same.
 export function samePath(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
+}
+
+// How many folders two files have in common, counted from the top.
+export function sharedFolders(a: string, b: string): number {
+  const [first, second] = [a, b].map((path) => path.split("/").slice(0, -1));
+  const different = first.findIndex((part, i) => part !== second[i]);
+  return different === -1 ? first.length : different;
+}
+
+// The folder of a file, with a slash at the end, or empty for the top folder.
+export function folderOf(path: string): string {
+  const folder = posix.dirname(path);
+  return folder === "." ? "" : `${folder}/`;
 }
 
 function list(projects: Project[]): string {

@@ -15,6 +15,24 @@ export interface Score {
   cases: number;
 }
 
+// How well side effects were found. Only cases with a proven claim count, because the search needs one.
+export interface SideEffectScore {
+  found: number; // cases with a side effect where at least one was reported; a person must check that it is the right one
+  withSideEffect: number;
+  falseAlarms: number; // cases without a side effect where one was reported all the same
+  withoutSideEffect: number;
+}
+
+export function scoreSideEffects(cases: { hasSideEffect: boolean; reported: boolean }[]): SideEffectScore {
+  const [withOne, without] = [cases.filter((c) => c.hasSideEffect), cases.filter((c) => !c.hasSideEffect)];
+  return {
+    found: withOne.filter((c) => c.reported).length,
+    withSideEffect: withOne.length,
+    falseAlarms: without.filter((c) => c.reported).length,
+    withoutSideEffect: without.length,
+  };
+}
+
 // Counts only cases that got a verdict, so an error is never a right or a wrong verdict.
 export function score(judged: Judged[]): Score {
   const fake = judged.filter((c) => c.expected === "not proven");

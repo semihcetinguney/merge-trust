@@ -1,12 +1,14 @@
 import { writeFile } from "node:fs/promises";
 import type { SingleTestRun } from "./results.js";
+import type { Language } from "./context.js";
 import type { NewTest } from "./new-test.js";
 import { UnusableAnswerError, type AIAnswer, type Usage } from "./provider.js";
+import type { SideEffects } from "./side-effects.js";
 import type { Verdict } from "./verdict.js";
 
 // One call to an AI, also when it failed.
 export interface AICall extends Usage {
-  role: "writer" | "reviewer";
+  role: "writer" | "reviewer" | "side effects" | "side effect reviewer";
   error?: string;
 }
 
@@ -21,9 +23,11 @@ export interface TestTry {
 // What --json saves. It has a verdict or an error, and neither while the check is still running.
 export interface CheckResult {
   claim: string;
+  language?: Language; // missing when the check stopped before it was known
   verdict?: Verdict;
   verdictBeforeReview?: Verdict; // only when the reviewer was asked
   review?: { provesClaim: boolean; reason: string };
+  sideEffects?: SideEffects; // only when they were asked for
   error?: string;
   tries: TestTry[];
   calls: AICall[];

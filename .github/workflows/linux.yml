@@ -25,6 +25,9 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x # used by the shop in evals/template
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14" # for the shops in evals/python
       - run: npm ci
       - run: npm run build
 
@@ -61,6 +64,6 @@ jobs:
       - name: The sandbox works and leaves nothing behind
         shell: bash
         run: |
-          npm run eval:check -- --sandbox discount-applied-twice no-tests-code-trimmed ts-half-fixed ts-jest-free-shipping angular-total-not-updated
+          npm run eval:check -- --sandbox discount-applied-twice no-tests-code-trimmed ts-half-fixed ts-jest-free-shipping angular-total-not-updated py-coupon-ignores-case
           left="$(docker ps --all --quiet --filter name=mergetrust-)$(docker network ls --quiet --filter name=mergetrust-)"
           [ -z "$left" ] || { echo "Containers or networks are left: $left"; exit 1; }

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { listFiles, optionPath, readDiff, readSource, samePath, sizeProblem, type ChangeContext, type SourceFile, type UiLibrary } from "./context.js";
+import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, sizeProblem, type ChangeContext, type SourceFile, type UiLibrary } from "./context.js";
 import type { Checkout } from "./worktrees.js";
 
 export type Framework = "vitest" | "jest";
@@ -60,7 +60,7 @@ export async function collectTypeScriptContext(
   const templates = await findTemplates(base, head, changedSources, await changedFiles(["*.html"]));
   const changed = [...changedSources, ...templates.changed];
   if (changed.length === 0 && !chosen) {
-    return csharpProjects.length > 0 ? undefined : { reason: "the change touches no C# or TypeScript code." };
+    return csharpProjects.length > 0 ? undefined : { reason: "the change touches no C#, TypeScript or Python code." };
   }
 
   const result = await collect(base, head, packages, changed, templates, chosen);
@@ -88,7 +88,7 @@ async function collect(
   const testPackages = new Set<Package>();
   for (const path of chosen ? [chosen.path] : code) {
     // A package in a monorepo can have its test framework in a package.json higher up.
-    const above = packages.filter((p) => path.startsWith(folderOf(p))).sort((a, b) => folderOf(b).length - folderOf(a).length);
+    const above = packages.filter((p) => path.startsWith(folderOf(p.path))).sort((a, b) => folderOf(b.path).length - folderOf(a.path).length);
     const testPackage = above.find((p) => p.framework !== undefined);
     if (testPackage) testPackages.add(testPackage);
   }
@@ -255,7 +255,7 @@ async function findExampleTest(
   framework: Framework,
   code: string[],
 ): Promise<SourceFile | undefined> {
-  const folder = folderOf(testPackage);
+  const folder = folderOf(testPackage.path);
   const paths = (await listFiles(base.dir, ["ls-files", "-z", "--", ...SOURCE_FILES])).filter(
     (path) => path.startsWith(folder) && isTestFile(path) && !isDeclaration(path) && existsSync(join(head.dir, posix.dirname(path))),
   );
@@ -289,18 +289,6 @@ function newTestPath(exampleTest: SourceFile | undefined, otherwiseNextTo: strin
 // "src/cart.test.ts", "src/cart.ts" and "src/cart.html" all give "cart".
 function nameWithoutEnd(path: string): string {
   return posix.basename(path).replace(/(\.(test|spec|e2e-spec))?\.([cm]?tsx?|html)$/, "");
-}
-
-function sharedFolders(a: string, b: string): number {
-  const [first, second] = [a, b].map((path) => path.split("/").slice(0, -1));
-  const different = first.findIndex((part, i) => part !== second[i]);
-  return different === -1 ? first.length : different;
-}
-
-// With a slash at the end, or empty for the top folder.
-function folderOf(file: SourceFile): string {
-  const folder = posix.dirname(file.path);
-  return folder === "." ? "" : `${folder}/`;
 }
 
 function list(packages: Package[]): string {

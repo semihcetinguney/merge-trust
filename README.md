@@ -2,7 +2,7 @@
 
 MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
 
-It is a command-line tool for .NET and TypeScript projects, including Angular and React. A .NET project can have xUnit, NUnit or MSTest tests, or no tests at all. A TypeScript project needs [Vitest](https://vitest.dev) or [Jest](https://jestjs.io).
+It is a command-line tool for .NET, TypeScript and Python projects, including Angular and React. A .NET project can have xUnit, NUnit or MSTest tests, or no tests at all. A TypeScript project needs [Vitest](https://vitest.dev) or [Jest](https://jestjs.io). A Python project can have [pytest](https://docs.pytest.org) or unittest tests, or no tests at all.
 
 ## Why
 
@@ -32,10 +32,11 @@ This output is shortened. _Base_ is the code before the change, and _head_ is th
 ## How it works
 
 1. Check out base and head in temporary folders, so your working copy is not touched.
-2. Build both versions, or install their packages for TypeScript. If that fails for one of them, stop before anything is sent to the AI.
+2. Build both versions, or install their packages for TypeScript and Python. If that fails for one of them, stop before anything is sent to the AI.
 3. Send the claim, the diff and the related code to an AI, which writes one test.
 4. Run that test on both versions. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
 5. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
+6. Optional: after a proven claim, [look for side effects](#side-effects) of the change.
 
 ### Projects without xUnit tests
 
@@ -82,17 +83,52 @@ MergeTrust checks a change as TypeScript when it changes `.ts` or `.tsx` files, 
 
 A test that looks for an element with `getBy...` crashes when it is missing, and a crash never counts as proof. The AI is told to write such a check as an assertion.
 
+### Python projects
+
+MergeTrust checks a change as Python when it changes `.py` files outside the tests.
+
+- The new test is always a pytest test, also when your own tests use unittest. It is saved next to an existing test, in the temporary copies only.
+- Each version gets its own virtual environment, next to the temporary copy. MergeTrust installs your project there with pip, together with pytest and what your tests need: extras and dependency groups with a name such as `test` or `dev`, and files such as `requirements-dev.txt`. pip does not use the lockfile of uv or Poetry, so the versions can differ from yours.
+- Without `--sandbox` it uses the Python that is on your computer.
+- Python has no compiler that refuses a test for something the old code does not have. So MergeTrust watches for that while the test runs, and then the test does not count as proof.
+- An `AssertionError` that comes from your own code, and not from the test, counts as a crash. A crash never counts as proof.
+- Before the AI call it runs a small test that must pass. If that fails, nothing is sent to the AI. A Django project needs a working pytest setup of its own, such as pytest-django.
+- The AI also gets to see the `conftest.py` files that apply to the test.
+- If a change touches both Python and other code, choose one with `--test-project`, such as `pyproject.toml`.
+
 ### What decides the verdict
 
 The AI does not decide whether the test passed. That comes from running it.
 
-MergeTrust does not run your existing tests, because most projects already do that in their CI pipeline. So it does not tell you whether the change broke something else.
+MergeTrust does not run your existing tests, because most projects already do that in their CI pipeline. To look for things that the change broke, use [`--side-effects`](#side-effects).
 
 | Verdict         | Meaning                                                                       | Exit code |
 | --------------- | ----------------------------------------------------------------------------- | --------- |
 | `proven`        | The test fails on base and passes on head, and the reviewer, if used, agrees. | 0         |
 | `not proven`    | The test gives any other pass or fail result, or the reviewer rejects it.     | 1         |
 | `couldn't test` | No usable test was possible, or something went wrong.                         | 2         |
+
+### Side effects
+
+A fix can do what it claims and still break something else. With `--side-effects`, MergeTrust looks for that after a proven claim:
+
+1. The AI that wrote the test gets one more call. It looks for behaviour that the change broke or altered and that the claim does not mention, and writes up to 3 tests for it.
+2. Each test runs on both versions. It shows a side effect only when it **passes on the old code and fails on the new code**, the opposite of the test for the claim.
+3. With `--reviewer`, the second AI judges each one that was found, and drops it when the claim already announces the change or when the old behaviour was a bug.
+
+```
+Verdict: proven. The test fails on base and passes on head.
+Side effects: 1 found.
+  - Paying without a coupon worked on base, and ends with an AttributeError on head.
+    The test passes on base and ends with an exception on head.
+```
+
+- It does not change the verdict or the exit code, which are about the claim. With `--json`, the tests are saved under `sideEffects`.
+- "None found" does not prove that there are none.
+- An unusable test is not written again, so this never takes more than 4 extra calls: 1 to search, and 1 review for each of the 3 tests.
+- With `--side-effect-file <path>` you can use your own test instead of the AI.
+
+It is new, and I have not measured yet how many side effects an AI finds.
 
 ## Results
 
@@ -149,12 +185,13 @@ This is a small number, and not a random choice: I picked pull requests that I e
 - All the numbers above are for C#. Four TypeScript cases, whose names start with `ts-`, were run once with an AI, on 2026-12-26: Sonnet wrote the tests, with Opus as the reviewer, and all 4 verdicts were right, for $0.043.
 
 - Six cases for Angular and React, whose names start with `angular-` and `react-`, have only been checked with hand-written tests. No AI has run them yet.
+- The same is true for the Python cases, whose names start with `py-`, and for `receipt-in-alphabetical-order`, a C# case with a side effect.
 
 The cases are in [`evals/cases`](evals/cases).
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses if it is a .NET project, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. To check a pull request with `--pr` you also need [Docker](https://docs.docker.com/get-started/get-docker), for the [sandbox](#the-sandbox). MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses if it is a .NET project, [Python](https://www.python.org/downloads) if it is a Python project, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. To check a pull request with `--pr` you also need [Docker](https://docs.docker.com/get-started/get-docker), for the [sandbox](#the-sandbox). MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
 
 ```
 npm install -g merge-trust
@@ -179,9 +216,18 @@ To check a pull request on GitHub, give its link instead:
 mergetrust check --pr https://github.com/owner/my-shop/pull/12 --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
-MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. This works for public repositories, needs no GitHub token, and posts nothing on GitHub. Without a token, GitHub allows about 60 requests per hour from your network, so many checks in a short time can reach that limit.
+MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. It posts nothing on GitHub. For public repositories this works without a GitHub token.
 
-Useful options:
+### Private repositories and the request limit
+
+Without a token, `--pr` only works for public repositories, and GitHub allows about 60 requests per hour from your network. With a token it also works for private ones, and the limit is 5,000 per hour:
+
+1. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub. Choose the repositories, and give it read access to **Contents** and **Pull requests**. For public repositories only, it needs no permissions.
+2. Set it as `MERGETRUST_GITHUB_TOKEN`, in the same way as an API key.
+
+The token only goes to GitHub, to read the pull request and download its code. MergeTrust does not save it, and keeps it away from the code that it builds and tests. The diff and related code of a private repository still go to the AI provider.
+
+### Options
 
 | Option                  | What it does                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -194,6 +240,7 @@ Useful options:
 | `--reviewer <name>`     | Adds the review, by one of the same providers. Off by default. It can be another provider than the one that writes.                            |
 | `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
 | `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
+| `--side-effects`        | After a proven claim, also looks for [side effects](#side-effects). Off by default.                                                            |
 | `--max-cost <dollars>`  | Starts no new AI call once this much is spent. No limit by default.                                                                            |
 | `--json <path>`         | Also saves the verdict, the tests and the cost in a file.                                                                                      |
 
@@ -208,21 +255,22 @@ A pull request can come from someone you do not know, and building or testing it
 - The code is copied into the container. None of your folders are shared with it, and it gets none of your environment variables, API keys or package logins.
 - The internet is on while packages are installed and .NET projects are built. It is turned off before the new test runs.
 - The code does not run as root, and gets at most 8 GB of memory. The containers are removed after the check.
-- .NET projects use Microsoft's image with the SDK version that your `global.json` asks for, or .NET 11 without that file. TypeScript projects use the Node.js image with the same major version as your own Node.js. Docker downloads an image the first time and keeps it. To update one later, use `docker pull`.
+- .NET projects use Microsoft's image with the SDK version that your `global.json` asks for, or .NET 11 without that file. TypeScript projects use the Node.js image with the same major version as your own Node.js. Python projects use the version in `.python-version`, or else the newest one up to 3.14 that `requires-python` allows. Docker downloads an image the first time and keeps it. To update one later, use `docker pull`.
 
 What it does not do:
 
-- During a .NET build, the code can still use the internet, and reach other devices on your network. It could send out the code that is being checked.
+- During a .NET build or the installation of a Python project, the code can still use the internet, and reach other devices on your network. It could send out the code that is being checked.
 - It protects your computer, not the verdict. Code that is made to mislead can still fake the result of a test.
 - A container shares parts of the system with Docker itself, so a security hole in Docker could let code out. Keep Docker up to date.
 - Projects that only build on Windows, or that need packages from a private feed, do not work in it. The verdict is then `couldn't test`. If you trust the code, use `--no-sandbox`.
 
 ### Limit the cost
 
-One check makes at most 5 AI calls: 4 to write a test, and 1 to review it. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
+One check makes at most 5 AI calls: 4 to write a test, and 1 to review it. With `--side-effects` there are at most 4 more. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
 
 - The cost of a call is only known afterwards, so the last call can go over the limit.
 - If the limit stops a new try or the review, the verdict is `couldn't test`, with exit code 2. A test that was not reviewed never counts as proof when you asked for a review.
+- If the limit stops the search for side effects, the verdict stays, and MergeTrust says that they were not checked.
 - It needs a model with a known price, and refuses any other before anything is built. OpenRouter and GitHub Copilot report the cost themselves, so there every model is accepted.
 
 ### Models through OpenRouter
@@ -309,7 +357,7 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-For a TypeScript project, leave out the `setup-dotnet` step. Your tests then run on Node.js 24, which the Action sets up itself.
+For a TypeScript project, leave out the `setup-dotnet` step. Your tests then run on Node.js 24, which the Action sets up itself. For a Python project, replace it with `actions/setup-python@v7` and your `python-version`.
 
 Then add the `bug` label to a pull request. GitHub creates this label in every new repository. The title of the pull request is the claim, so write what the change does, such as "The discount is applied only once to the cart total".
 
@@ -319,7 +367,7 @@ Then add the `bug` label to a pull request. GitHub creates this label in every n
 - **It runs the code of the pull request** on GitHub's machine, in the same job and without the sandbox. Use it in repositories where you trust everyone who can push.
 - **It works in private repositories.** The diff and related code still go to the AI provider.
 
-Other inputs are `claim`, `test-project`, `openai-api-key`, `gemini-api-key`, `openrouter-api-key` and `copilot-github-token`. They are described in [`action.yml`](action.yml). With `copilot`, the Action installs Copilot's package itself.
+Other inputs are `claim`, `test-project`, `side-effects`, `openai-api-key`, `gemini-api-key`, `openrouter-api-key` and `copilot-github-token`. They are described in [`action.yml`](action.yml). With `copilot`, the Action installs Copilot's package itself.
 
 ## Run the evals yourself
 
@@ -338,7 +386,7 @@ npm run eval:check
 npm run eval -- --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
-The first command is free: it checks the cases with hand-written tests. Add `-- --sandbox` to do that in Docker. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`.
+The first command is free: it checks the cases with hand-written tests. It needs the .NET SDK and Python. Add `-- --sandbox` to do that in Docker. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`. Add `--side-effects` to also look for side effects, and see how many of the known ones are found.
 
 ## License
 
