@@ -18,9 +18,12 @@ export interface Checkout {
 
 // Checks out `base` and `head` in two temporary folders, runs `work` with them,
 // and always removes both folders afterwards: on success, on an error, and on Ctrl+C.
+// Without `links`, a symbolic link becomes a small text file. A link in code that is not trusted could
+// point to any file on this computer, and MergeTrust sends files of the change to the AI.
 export async function withWorktrees<T>(
   repo: string,
   refs: { base: string; head: string },
+  { links }: { links: boolean },
   work: (base: Checkout, head: Checkout) => Promise<T>,
 ): Promise<T> {
   const root = await mkdtemp(join(tmpdir(), "mergetrust-"));
@@ -60,8 +63,8 @@ export async function withWorktrees<T>(
   process.once("SIGTERM", onSignal);
 
   try {
-    const base = await checkout(repo, root, "base", refs.base, added);
-    const head = await checkout(repo, root, "head", refs.head, added);
+    const base = await checkout(repo, root, "base", refs.base, links, added);
+    const head = await checkout(repo, root, "head", refs.head, links, added);
     return await work(base, head);
   } finally {
     process.off("SIGINT", onSignal);
@@ -70,7 +73,7 @@ export async function withWorktrees<T>(
   }
 }
 
-async function checkout(repo: string, root: string, name: string, ref: string, added: string[]): Promise<Checkout> {
+async function checkout(repo: string, root: string, name: string, ref: string, links: boolean, added: string[]): Promise<Checkout> {
   let sha: string;
   try {
     // ^{commit} makes git accept only refs that point to a commit.
@@ -81,7 +84,7 @@ async function checkout(repo: string, root: string, name: string, ref: string, a
 
   const dir = join(root, name, "repo");
   // --detach checks out the commit itself, without creating or moving a branch.
-  await git(repo, ["worktree", "add", "--detach", dir, sha]);
+  await git(repo, [...(links ? [] : ["-c", "core.symlinks=false"]), "worktree", "add", "--detach", dir, sha]);
   added.push(dir);
   return { name, ref, sha, dir };
 }

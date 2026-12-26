@@ -1,12 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { PROVIDERS } from "./providers.js";
 import type { SingleTestRun } from "./results.js";
+import type { Workspace } from "./workspace.js";
 
 export interface ProcessOptions {
   name: string; // what to call it when it takes too long, such as "dotnet build"
   cwd: string;
-  env?: NodeJS.ProcessEnv; // default: the environment of MergeTrust itself
-  shell?: boolean; // needed for .cmd files on Windows, so only for arguments that are safe there
+  env?: NodeJS.ProcessEnv; // on top of the variables that every program gets there
+  isCmdFile?: boolean; // on Windows it only starts in a shell, so only for arguments that are safe there
   hint?: string; // what to check when the program does not start
 }
 
@@ -15,25 +16,30 @@ export interface ProcessResult {
   output: string;
 }
 
+export type ProgramResult = ProcessResult & { timedOut: boolean };
+
 export class TimeLimitError extends Error {}
 
 // How many lines of the output to show when something goes wrong.
 const TAIL_LINES = 30;
+
+// Of a longer output only the end is kept, because the code under test can print without end.
+const MAX_OUTPUT_LENGTH = 64 * 1024 * 1024;
 
 // The programs that are running now.
 const running = new Set<number>();
 
 const NO_API_KEYS = Object.fromEntries(Object.values(PROVIDERS).map((provider) => [provider.apiKeyName, undefined]));
 
-// Starts the clock and returns a function that runs programs.
+// Starts the clock and returns a function that runs programs in the workspace.
 // Each program gets whatever is left of the time limit.
-export function startTimeLimit(timeoutSeconds: number) {
+export function startTimeLimit(workspace: Workspace, timeoutSeconds: number) {
   const started = Date.now();
   const elapsed = () => (Date.now() - started) / 1000;
 
   const run = async (command: string, args: string[], options: ProcessOptions): Promise<ProcessResult> => {
     const remainingMs = Math.max(1, (timeoutSeconds - elapsed()) * 1000);
-    const result = await runWithTimeout(command, args, options, remainingMs);
+    const result = await workspace.run(command, args, options, remainingMs);
     if (result.timedOut) {
       throw new TimeLimitError(`This took longer than ${timeoutSeconds} seconds. Stopped during ${options.name}.\n${tail(result.output)}`);
     }
@@ -62,12 +68,21 @@ export function tail(output: string): string {
   return output.trimEnd().split(/\r?\n/).slice(-TAIL_LINES).join("\n");
 }
 
-function runWithTimeout(
+interface ProgramOptions {
+  timeoutMs: number;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv; // default: the environment of MergeTrust itself
+  shell?: boolean;
+  hint?: string;
+  input?: string | Buffer; // what the program reads
+}
+
+// Runs a program on this computer.
+export function runProgram(
   command: string,
   args: string[],
-  { cwd, env = process.env, shell = false, hint = "" }: ProcessOptions,
-  timeoutMs: number,
-): Promise<ProcessResult & { timedOut: boolean }> {
+  { timeoutMs, cwd, env = process.env, shell = false, hint = "", input }: ProgramOptions,
+): Promise<ProgramResult> {
   return new Promise((resolve, reject) => {
     // With a shell, Node wants the whole command as one text.
     const child = spawn(shell ? [command, ...args].join(" ") : command, shell ? [] : args, {
@@ -75,7 +90,7 @@ function runWithTimeout(
       // The code under test runs with these variables, so it must not get any API key.
       env: { ...env, ...NO_API_KEYS },
       shell,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       // On Linux and macOS, a separate process group lets us stop the program and everything it started.
       detached: process.platform !== "win32",
     });
@@ -84,8 +99,14 @@ function runWithTimeout(
     if (pid !== undefined) running.add(pid);
 
     let output = "";
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
+    const add = (chunk: string) => {
+      output += chunk;
+      if (output.length > 2 * MAX_OUTPUT_LENGTH) output = output.slice(-MAX_OUTPUT_LENGTH);
+    };
+    child.stdout!.setEncoding("utf8").on("data", add);
+    child.stderr!.setEncoding("utf8").on("data", add);
+    child.stdin?.on("error", () => {}); // it stopped before it read everything, which its exit code shows
+    child.stdin?.end(input);
 
     let timedOut = false;
     const timer = setTimeout(() => {

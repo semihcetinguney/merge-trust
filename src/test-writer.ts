@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -185,7 +185,7 @@ export function hidePersonalDetails(text: string, checkoutDirs: string[]): strin
   text = text.replace(/^.*\.trx[ \t]*$/gm, "");
 
   // Windows can give a short path, such as C:\Users\SOMEON~1, where dotnet prints the full one.
-  const dirs = checkoutDirs.flatMap((dir) => [dir, realpathSync.native(dir)]);
+  const dirs = checkoutDirs.flatMap((dir) => (existsSync(dir) ? [dir, realpathSync.native(dir)] : [dir])); // a folder in a container does not exist here
   const replacements = [...dirs.map((dir) => [dir, "."]), [homedir(), "~"]];
   for (const [folder, replacement] of replacements) {
     // In some containers the home folder is "/". Replacing that would change every slash.

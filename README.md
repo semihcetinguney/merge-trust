@@ -154,7 +154,7 @@ The cases are in [`evals/cases`](evals/cases).
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses if it is a .NET project, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
+You need [Node.js](https://nodejs.org) 22.12 or newer, Git, the [.NET SDK](https://dotnet.microsoft.com/download) that your project uses if it is a .NET project, and an API key from [Anthropic](https://platform.claude.com), [OpenAI](https://platform.openai.com), [Google](https://aistudio.google.com) or [OpenRouter](https://openrouter.ai). A [GitHub Copilot](#models-through-github-copilot) subscription works too. To check a pull request with `--pr` you also need [Docker](https://docs.docker.com/get-started/get-docker), for the [sandbox](#the-sandbox). MergeTrust is developed on Windows. A [workflow](.github/workflows/linux.yml) builds it and runs the free case check on Linux after every push. It has not been tested on macOS.
 
 ```
 npm install -g merge-trust
@@ -186,6 +186,8 @@ Useful options:
 | Option                  | What it does                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
+| `--sandbox`             | Builds and runs the code in Docker. This is the default with `--pr`.                                                                           |
+| `--no-sandbox`          | Builds and runs the code directly on your computer, also with `--pr`.                                                                          |
 | `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no claim is tested.                                       |
 | `--provider <name>`     | Chooses who writes the test: `anthropic`, `openai`, `gemini`, `openrouter` or `copilot`. Required, unless you use `--test-file`.               |
 | `--model <id>`          | Chooses the model that writes the test, such as `claude-sonnet-5-6`, `gpt-6.2-sol` or `gemini-helium`. Required, unless you use `--test-file`. |
@@ -197,7 +199,23 @@ Useful options:
 
 `mergetrust check --help` lists all of them.
 
-**Before you use it:** MergeTrust sends the diff and related code to the AI provider. It also builds and runs the code you check, and the generated test, on your computer without a sandbox. Use it only on code that you trust enough to run and are allowed to share. This matters most with `--pr`, because the code may come from someone you do not know: read the pull request before you check it.
+**Before you use it:** MergeTrust sends the diff and related code to the AI provider, so use it only on code that you are allowed to share. It also builds and runs the code you check, and the generated test. With `--pr` that happens in the sandbox. With `--repo` it happens directly on your computer, unless you add `--sandbox`, so use that only on code that you trust enough to run.
+
+### The sandbox
+
+A pull request can come from someone you do not know, and building or testing its code runs that code. With `--pr`, or with `--sandbox`, this happens in two Docker containers, one for base and one for head:
+
+- The code is copied into the container. None of your folders are shared with it, and it gets none of your environment variables, API keys or package logins.
+- The internet is on while packages are installed and .NET projects are built. It is turned off before the new test runs.
+- The code does not run as root, and gets at most 8 GB of memory. The containers are removed after the check.
+- .NET projects use Microsoft's image with the SDK version that your `global.json` asks for, or .NET 11 without that file. TypeScript projects use the Node.js image with the same major version as your own Node.js. Docker downloads an image the first time and keeps it. To update one later, use `docker pull`.
+
+What it does not do:
+
+- During a .NET build, the code can still use the internet, and reach other devices on your network. It could send out the code that is being checked.
+- It protects your computer, not the verdict. Code that is made to mislead can still fake the result of a test.
+- A container shares parts of the system with Docker itself, so a security hole in Docker could let code out. Keep Docker up to date.
+- Projects that only build on Windows, or that need packages from a private feed, do not work in it. The verdict is then `couldn't test`. If you trust the code, use `--no-sandbox`.
 
 ### Limit the cost
 
@@ -298,7 +316,7 @@ Then add the `bug` label to a pull request. GitHub creates this label in every n
 - **It costs money.** Every push to a pull request with the label is a new check. A title like "Update packages" cannot be tested, so give the label only to changes with a clear claim.
 - **It warns, and does not block.** The step also succeeds when the verdict is `not proven` or `couldn't test`. It fails only when the check could not start or the comment could not be posted. To decide yourself, give the step an `id` and read its `verdict` output.
 - **It skips pull requests from forks.** GitHub gives them no API key.
-- **It runs the code of the pull request** on GitHub's machine, in the same job. Use it in repositories where you trust everyone who can push.
+- **It runs the code of the pull request** on GitHub's machine, in the same job and without the sandbox. Use it in repositories where you trust everyone who can push.
 - **It works in private repositories.** The diff and related code still go to the AI provider.
 
 Other inputs are `claim`, `test-project`, `openai-api-key`, `gemini-api-key`, `openrouter-api-key` and `copilot-github-token`. They are described in [`action.yml`](action.yml). With `copilot`, the Action installs Copilot's package itself.
@@ -320,7 +338,7 @@ npm run eval:check
 npm run eval -- --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
-The first command is free: it checks the cases with hand-written tests. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`.
+The first command is free: it checks the cases with hand-written tests. Add `-- --sandbox` to do that in Docker. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`.
 
 ## License
 

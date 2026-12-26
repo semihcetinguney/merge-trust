@@ -1,7 +1,7 @@
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { startTimeLimit, tail, timeoutAsResult } from "./process.js";
 import type { BuildResult, SingleTestRun } from "./results.js";
+import type { Workspace } from "./workspace.js";
 
 interface TestResult {
   outcome: string; // as written in the TRX report, such as Passed, Failed or NotExecuted
@@ -16,10 +16,10 @@ const COMMON_ARGS = ["--nologo", "--disable-build-servers"];
 // that treats warnings as errors can stop building without any change. That says nothing about the claim.
 const BUILD_ARGS = [...COMMON_ARGS, "-p:NuGetAudit=false"];
 
-// Builds the code in `dir`, without running any tests.
+// Builds the code, without running any tests.
 // A failed build is a normal result. Only a timeout counts as an error.
-export async function buildCode(dir: string, timeoutSeconds: number): Promise<BuildResult> {
-  const { dotnet, elapsed } = startDotnet(dir, timeoutSeconds);
+export async function buildCode(workspace: Workspace, timeoutSeconds: number): Promise<BuildResult> {
+  const { dotnet, elapsed } = startDotnet(workspace, timeoutSeconds);
   const build = await dotnet(["build", ...BUILD_ARGS]);
   const built = build.exitCode === 0;
   return {
@@ -32,15 +32,22 @@ export async function buildCode(dir: string, timeoutSeconds: number): Promise<Bu
 
 // Builds one project, with extra environment variables.
 export async function buildProject(
-  dir: string,
+  workspace: Workspace,
   projectPath: string,
   env: Record<string, string>,
   timeoutSeconds: number,
 ): Promise<BuildResult> {
-  const { dotnet, elapsed } = startDotnet(dir, timeoutSeconds);
+  const { dotnet, elapsed } = startDotnet(workspace, timeoutSeconds);
   const build = await dotnet(["build", projectPath, ...BUILD_ARGS], { env });
   const built = build.exitCode === 0;
   return { built, seconds: elapsed(), output: built ? "" : tail(build.output) };
+}
+
+// Downloads the packages of one project, so that it can be built without internet later.
+// A build of the whole repository does not always include every project.
+export async function restoreProject(workspace: Workspace, projectPath: string, timeoutSeconds: number): Promise<void> {
+  const { dotnet } = startDotnet(workspace, timeoutSeconds);
+  await dotnet(["restore", projectPath, ...BUILD_ARGS]); // a problem shows up in the build itself
 }
 
 // dotnet refuses every command when the SDK that global.json asks for is not installed.
@@ -51,12 +58,12 @@ function findMissingSdk(output: string): string | undefined {
 
 // Asks MSBuild for the final value of some properties of a project. Undefined when it cannot tell.
 export async function readProperties<Name extends string>(
-  dir: string,
+  workspace: Workspace,
   projectPath: string,
   names: Name[],
   timeoutSeconds: number,
 ): Promise<Record<Name, string> | undefined> {
-  const { dotnet } = startDotnet(dir, timeoutSeconds);
+  const { dotnet } = startDotnet(workspace, timeoutSeconds);
   const { exitCode, output } = await dotnet(["msbuild", projectPath, "-nologo", ...names.map((name) => `-getProperty:${name}`)]);
   if (exitCode !== 0) return undefined;
   try {
@@ -67,39 +74,39 @@ export async function readProperties<Name extends string>(
   }
 }
 
-// The version of the .NET SDK that is used in `dir`, such as 11.0.101.
-export async function sdkVersion(dir: string, timeoutSeconds: number): Promise<string> {
-  const { dotnet } = startDotnet(dir, timeoutSeconds);
+// The version of the .NET SDK that is used for the code, such as 11.0.101.
+export async function sdkVersion(workspace: Workspace, timeoutSeconds: number): Promise<string> {
+  const { dotnet } = startDotnet(workspace, timeoutSeconds);
   return (await dotnet(["--version"])).output.trim();
 }
 
 // Where the test project is, and what it needs.
 export interface TestLocation {
-  path: string; // of the .csproj file, relative to the checkout or a full path
+  path: string; // of the .csproj file, relative to the workspace or a full path
   buildEnv?: Record<string, string>; // extra environment variables for the build
-  testDir?: string; // the folder to run `dotnet test` in, when that is not the checkout
+  testDir?: string; // the folder to run `dotnet test` in, when that is not the workspace
 }
 
-// Builds one test project in `dir` and runs only the test called `testName` (Class.Method).
+// Builds one test project and runs only the test called `testName` (Class.Method).
 // `resultsDir` must be a new folder, so that no older report is read.
 export async function runSingleTest(
-  dir: string,
+  workspace: Workspace,
   project: TestLocation,
   testName: string,
   resultsDir: string,
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
-  return timeoutAsResult(buildAndRunSingleTest(dir, project, testName, resultsDir, timeoutSeconds));
+  return timeoutAsResult(buildAndRunSingleTest(workspace, project, testName, resultsDir, timeoutSeconds));
 }
 
 async function buildAndRunSingleTest(
-  dir: string,
+  workspace: Workspace,
   project: TestLocation,
   testName: string,
   resultsDir: string,
   timeoutSeconds: number,
 ): Promise<SingleTestRun> {
-  const { dotnet } = startDotnet(dir, timeoutSeconds);
+  const { dotnet } = startDotnet(workspace, timeoutSeconds);
 
   const build = await dotnet(["build", project.path, ...BUILD_ARGS], { env: project.buildEnv });
   if (build.exitCode !== 0) return { result: "did not build", details: tail(build.output) };
@@ -117,7 +124,7 @@ async function buildAndRunSingleTest(
   const test = await dotnet(testArgs, { cwd: project.testDir });
 
   // A project for several .NET versions reports the test once for each version.
-  const tests = await readTrxReports(resultsDir);
+  const tests = await readTrxReports(workspace, resultsDir);
   const failures = tests.filter((t) => isFailure(t.outcome));
   const crash = failures.find((t) => isCrash(t.message));
   if (crash) return { result: "crashed", details: crash.message || tail(test.output) };
@@ -130,17 +137,16 @@ async function buildAndRunSingleTest(
   return { result: "did not run", details: tail(test.output) };
 }
 
-// Starts the clock and returns a function that runs dotnet commands in `dir`.
-function startDotnet(dir: string, timeoutSeconds: number) {
-  const { run, elapsed } = startTimeLimit(timeoutSeconds);
-  const dotnet = (args: string[], { cwd = dir, env = {} }: { cwd?: string; env?: Record<string, string> } = {}) =>
+// Starts the clock and returns a function that runs dotnet commands in the workspace.
+function startDotnet(workspace: Workspace, timeoutSeconds: number) {
+  const { run, elapsed } = startTimeLimit(workspace, timeoutSeconds);
+  const dotnet = (args: string[], { cwd = workspace.dir, env = {} }: { cwd?: string; env?: Record<string, string> } = {}) =>
     run("dotnet", args, {
       name: `dotnet ${args[0]}`,
       cwd,
       env: {
         // Tests for a .NET version that is not installed run on the next newer one, instead of not at all.
-        DOTNET_ROLL_FORWARD: "Major",
-        ...process.env,
+        DOTNET_ROLL_FORWARD: workspace.env.DOTNET_ROLL_FORWARD ?? "Major",
         ...env,
         DOTNET_NOLOGO: "1",
         DOTNET_CLI_TELEMETRY_OPTOUT: "1",
@@ -175,17 +181,17 @@ function isCrash(message: string): boolean {
 // Reads every .trx file in the folder. A TRX report is XML with one
 // <UnitTestResult outcome="..."> element per test.
 // A failed test has a <Message> inside that element.
-async function readTrxReports(resultsDir: string): Promise<TestResult[]> {
+async function readTrxReports(workspace: Workspace, resultsDir: string): Promise<TestResult[]> {
   let files: string[];
   try {
-    files = (await readdir(resultsDir)).filter((f) => f.endsWith(".trx"));
+    files = (await workspace.listFolder(resultsDir)).filter((f) => f.endsWith(".trx"));
   } catch {
     return []; // dotnet never created the folder
   }
 
   const tests: TestResult[] = [];
   for (const file of files) {
-    const xml = await readFile(join(resultsDir, file), "utf8");
+    const xml = await workspace.readFile(workspace.path.join(resultsDir, file));
     // The content stops at the next UnitTestResult tag, because these elements can be nested.
     for (const [, element, content] of xml.matchAll(
       /(<UnitTestResult\b[^>]*>)([\s\S]*?)(?=<\/?UnitTestResult\b|$)/g,
@@ -193,7 +199,7 @@ async function readTrxReports(resultsDir: string): Promise<TestResult[]> {
       const outcome = attribute(element, "outcome");
       if (outcome !== undefined) {
         const message = content.match(/<Message>([\s\S]*?)<\/Message>/)?.[1] ?? "";
-        tests.push({ outcome, message: decodeXml(message).replaceAll("\r\n", "\n").trim() });
+        tests.push({ outcome, message: stripVTControlCharacters(decodeXml(message)).replaceAll("\r\n", "\n").trim() });
       }
     }
   }

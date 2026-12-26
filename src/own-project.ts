@@ -1,9 +1,8 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join, posix } from "node:path";
+import { posix } from "node:path";
 import type { ProjectReferences, SourceFile } from "./context.js";
 import { buildProject, readProperties, sdkVersion, type TestLocation } from "./dotnet.js";
 import { csharpProject, type TestProject } from "./new-test.js";
-import type { Checkout } from "./worktrees.js";
+import type { Workspace } from "./workspace.js";
 
 // MergeTrust's own xUnit project, for code that no xUnit project of the repository covers.
 // It is written next to each checkout, in <checkout>/../MergeTrust.Tests, so nothing in the
@@ -43,8 +42,8 @@ export interface OwnProject {
 // It first tries to use the repository's own test projects too, for their helpers.
 // When that does not build on both sides, both sides go without.
 export async function addOwnProject(
-  base: Checkout,
-  head: Checkout,
+  base: Workspace,
+  head: Workspace,
   references: ProjectReferences,
   timeoutSeconds: number,
 ): Promise<OwnProject | { reason: string; output: string }> {
@@ -66,37 +65,37 @@ export async function addOwnProject(
   return problem;
 }
 
-function locateOwnProject(checkout: Checkout): TestLocation {
-  const path = join(checkout.dir, "..", PROJECT_FILE);
+function locateOwnProject(workspace: Workspace): TestLocation & { buildEnv: Record<string, string> } {
+  const { dirname, join } = workspace.path;
+  const path = join(workspace.dir, "..", PROJECT_FILE);
   return {
     path,
     // MSBuild reads environment variables as properties, and loads this file in every project it builds.
-    buildEnv: { CustomAfterMicrosoftCommonTargets: join(checkout.dir, "..", ACCESS_FOLDER, "Access.targets") },
+    buildEnv: { CustomAfterMicrosoftCommonTargets: join(workspace.dir, "..", ACCESS_FOLDER, "Access.targets") },
     // Outside the checkout, because its global.json can switch `dotnet test` to a mode with other options.
     testDir: dirname(path),
   };
 }
 
 // Writes our files next to one checkout and builds them, with a small test that shows whether xUnit works.
-async function tryBuild(checkout: Checkout, file: SourceFile, timeoutSeconds: number): Promise<{ reason: string; output: string } | undefined> {
-  const { path, buildEnv } = locateOwnProject(checkout);
-  const accessDir = join(checkout.dir, "..", ACCESS_FOLDER);
-  await rm(dirname(path), { recursive: true, force: true }); // from the try with helpers
-  await mkdir(dirname(path), { recursive: true });
-  await mkdir(accessDir, { recursive: true });
-  await writeFile(join(accessDir, "Access.targets"), ACCESS_TARGETS);
-  await writeFile(join(accessDir, "Access.g.cs"), ACCESS_CODE);
-  await writeFile(join(accessDir, "Key.snk"), Buffer.from(PUBLIC_KEY, "hex"));
-  await writeFile(path, file.text);
+async function tryBuild(workspace: Workspace, file: SourceFile, timeoutSeconds: number): Promise<{ reason: string; output: string } | undefined> {
+  const { dirname, join } = workspace.path;
+  const { path, buildEnv } = locateOwnProject(workspace);
+  const accessDir = join(workspace.dir, "..", ACCESS_FOLDER);
+  await workspace.remove(dirname(path)); // from the try with helpers
+  await workspace.writeFile(join(accessDir, "Access.targets"), ACCESS_TARGETS);
+  await workspace.writeFile(join(accessDir, "Access.g.cs"), ACCESS_CODE);
+  await workspace.writeFile(join(accessDir, "Key.snk"), Buffer.from(PUBLIC_KEY, "hex"));
+  await workspace.writeFile(path, file.text);
 
   const probe = join(dirname(path), "Probe.cs");
-  await writeFile(probe, PROBE_CODE);
+  await workspace.writeFile(probe, PROBE_CODE);
   try {
-    const build = await buildProject(checkout.dir, path, buildEnv ?? {}, timeoutSeconds);
+    const build = await buildProject(workspace, path, buildEnv, timeoutSeconds);
     if (build.built) return undefined;
-    return { reason: `MergeTrust's own xUnit project does not build on ${checkout.name}.`, output: build.output };
+    return { reason: `MergeTrust's own xUnit project does not build on ${workspace.name}.`, output: build.output };
   } finally {
-    await rm(probe, { force: true });
+    await workspace.remove(probe);
   }
 }
 
@@ -174,14 +173,14 @@ interface Need {
   windows: string | undefined; // such as "windows10.0.19041.0", when the project only works on Windows
 }
 
-// Finds one .NET version that can use all the given projects, in both checkouts.
-async function chooseFramework(checkouts: Checkout[], projects: string[], timeoutSeconds: number): Promise<{ name: string } | { reason: string }> {
+// Finds one .NET version that can use all the given projects, in both workspaces.
+async function chooseFramework(workspaces: Workspace[], projects: string[], timeoutSeconds: number): Promise<{ name: string } | { reason: string }> {
   const needs: Need[] = [];
-  for (const checkout of checkouts) {
+  for (const workspace of workspaces) {
     for (const project of projects) {
       // Asked from MSBuild, because the version is often set in a shared file such as Directory.Build.props.
-      const properties = await readProperties(checkout.dir, project, ["TargetFramework", "TargetFrameworks"], timeoutSeconds);
-      if (!properties) return { reason: `the .NET version of ${project} could not be read on ${checkout.name}.` };
+      const properties = await readProperties(workspace, project, ["TargetFramework", "TargetFrameworks"], timeoutSeconds);
+      if (!properties) return { reason: `the .NET version of ${project} could not be read on ${workspace.name}.` };
       const frameworks = (properties.TargetFrameworks || properties.TargetFramework).split(";").map((f) => f.trim()).filter((f) => f !== "");
       const need = whatItNeeds(frameworks);
       if (!need) {
@@ -192,7 +191,7 @@ async function chooseFramework(checkouts: Checkout[], projects: string[], timeou
   }
 
   let version = Math.max(...needs.map((need) => need.version));
-  if (version === 0) version = Number.parseInt(await sdkVersion(checkouts[0].dir, timeoutSeconds), 10) || OLDEST_VERSION;
+  if (version === 0) version = Number.parseInt(await sdkVersion(workspaces[0], timeoutSeconds), 10) || OLDEST_VERSION;
   const windows = needs
     .flatMap((need) => need.windows ?? [])
     .sort((a, b) => a.localeCompare(b, "en", { numeric: true }))

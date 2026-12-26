@@ -16,6 +16,7 @@ import { checkWithAI, checkWithTestFile } from "./run-check.js";
 interface CheckCasesOptions {
   reviewer?: ProviderName;
   reviewerModel?: string;
+  sandbox?: boolean;
 }
 
 interface Reviewer {
@@ -39,10 +40,11 @@ const program = new Command()
     new Option("--reviewer <name>", "let an AI review the tests that look like proof; this costs money").choices(Object.keys(PROVIDERS)),
   )
   .option("--reviewer-model <id>", "model that reviews the tests; required with --reviewer")
+  .addOption(new Option("--sandbox", "build and run the cases in Docker").conflicts("reviewer"))
   .action(async (names: string[], options: CheckCasesOptions) => {
     const reviewer = await chooseReviewer(options);
     const cases = await loadCases([...new Set(names)]);
-    const allRight = await checkCases(cases, await createTempRoot(), reviewer);
+    const allRight = await checkCases(cases, await createTempRoot(), reviewer, options.sandbox ? ["--sandbox"] : []);
     process.exitCode = allRight ? 0 : 1;
   });
 
@@ -60,7 +62,7 @@ async function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesO
 }
 
 // Runs the hand-written tests of one case.
-async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | undefined): Promise<TestCheck[]> {
+async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | undefined, moreArgs: string[]): Promise<TestCheck[]> {
   const { name, claim, expected, proofFile, trapFile } = evalCase;
   if (!proofFile) return [{ file: "-", status: "skip", text: "No correct test exists for this claim." }];
 
@@ -79,7 +81,7 @@ async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | 
         checks.push(await checkReview(evalCase, repo, file, path, wanted, reviewer, join(root, `${name}-${file}.json`)));
         continue;
       }
-      const { result, reason } = await checkWithTestFile(repo, claim, path);
+      const { result, reason } = await checkWithTestFile(repo, claim, path, moreArgs);
       checks.push(
         result === wanted
           ? { file, status: "ok", text: `${result}. ${reason}` }
@@ -122,13 +124,13 @@ async function checkReview(
 }
 
 // Returns whether every test gave the expected verdict.
-async function checkCases(cases: EvalCase[], root: string, reviewer: Reviewer | undefined): Promise<boolean> {
+async function checkCases(cases: EvalCase[], root: string, reviewer: Reviewer | undefined, moreArgs: string[]): Promise<boolean> {
   const width = Math.max(...cases.map((c) => c.name.length)) + 2;
   const all: TestCheck[] = [];
   if (reviewer) console.log(`Reviewer: ${reviewer.model}\n`);
 
   await forEachCase(cases, async (evalCase) => {
-    for (const check of await checkCase(evalCase, root, reviewer)) {
+    for (const check of await checkCase(evalCase, root, reviewer, moreArgs)) {
       const { file, status, text, review } = check;
       console.log(`${status.padEnd(7)}${evalCase.name.padEnd(width)}${file.padEnd(10)}${text}`);
       if (review) console.log(`${" ".repeat(7)}Review: ${review.reason}`);

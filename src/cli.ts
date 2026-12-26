@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { recordCall, saveCheckResult, totalCost, type CheckResult } from "./check-result.js";
-import { collectContext, type ChangeContext } from "./context.js";
+import { collectContext, type ChangeContext, type ContextResult } from "./context.js";
 import { costLimitProblem, parseDollars, requireKnownPrice } from "./cost-limit.js";
-import { buildCode } from "./dotnet.js";
+import { buildCode, restoreProject } from "./dotnet.js";
 import { git } from "./git.js";
 import { csharpProject, isTypeScript, newTestName, readTestFile, runNewTest, type NewTest, type TestProject } from "./new-test.js";
 import { addOwnProject } from "./own-project.js";
@@ -14,13 +14,14 @@ import type { AIProvider } from "./provider.js";
 import { missingModel, PROVIDERS, type ProviderName } from "./providers.js";
 import { readPullRequest, withPullRequest } from "./pull-request.js";
 import { formatNewTest, formatReport } from "./report.js";
-import type { BuildResult } from "./results.js";
 import { testClaim, type TrySteps } from "./retry.js";
 import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
+import { requireDocker, withSandboxes } from "./sandbox.js";
 import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, writeTest } from "./test-writer.js";
 import { FRAMEWORK_NAMES, prepareTypeScript } from "./typescript.js";
 import { collectTypeScriptContext, type TypeScriptContext } from "./typescript-context.js";
 import { applyReview, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
+import { localWorkspace, type Workspace } from "./workspace.js";
 import { withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
@@ -36,6 +37,7 @@ interface CheckOptions {
   model?: string;
   reviewer?: ProviderName;
   reviewerModel?: string;
+  sandbox?: boolean; // default: only with --pr
   retries: number;
   maxCost?: number;
   dryRun?: boolean;
@@ -72,6 +74,8 @@ program
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .option("--claim <text>", "what the change is supposed to do (default with --pr: the title of the pull request)")
   .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
+  .option("--sandbox", "build and run the code in Docker, where it cannot reach your files (default with --pr)")
+  .option("--no-sandbox", "build and run the code directly on your computer, also with --pr")
   .option("--test-project <path>", "test project for the new test, when more than one fits: a .csproj or package.json file, or its folder")
   .addOption(
     new Option("--test-file <path>", "use the test in this .cs, .ts or .tsx file instead of asking the AI; repeat it to give a test for each retry")
@@ -118,6 +122,9 @@ program
     }
     const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map((path) => readTestFile(resolve(path)))));
 
+    const sandboxed = options.sandbox ?? options.pr !== undefined;
+    if (sandboxed) await requireDocker();
+
     const pullRequest = options.pr ? await readPullRequest(options.pr) : undefined;
     // Without --pr, a missing claim was already refused above.
     const claim = options.claim ?? pullRequest!.title;
@@ -126,19 +133,9 @@ program
     // Also written before the check, so a wrong path is noticed before any money is spent.
     if (options.json) await saveCheckResult(options.json, result);
 
-    // A dry run has no verdict.
-    const checkVersions = (repo: string, refs: { base: string; head: string }) => withWorktrees<Verdict | undefined>(repo, refs, async (base, head) => {
-      await describe(base);
-      await describe(head);
-
-      const typescript = await collectTypeScriptContext(repo, base, head, options.testProject);
-      const language = typescript ? "TypeScript" : "C#";
-      if (testsFromFiles?.some((test) => isTypeScript(test) !== (typescript !== undefined))) {
-        throw new Error(`The change is checked as ${language}, so --test-file must be a ${typescript ? ".ts" : ".cs"} file.`);
-      }
-      const prepared = typescript
-        ? await prepareTypeScriptCheck(claim, base, head, typescript, options.timeout)
-        : await prepareCSharpCheck(claim, repo, base, head, options);
+    // Does the whole check in the two workspaces. A dry run has no verdict.
+    const checkClaim = async (base: Workspace, head: Workspace, prepare: (base: Workspace, head: Workspace) => Promise<PreparedCheck | Verdict>): Promise<Verdict | undefined> => {
+      const prepared = await prepare(base, head);
       if ("result" in prepared) return prepared;
       const { testProject, context } = prepared;
 
@@ -146,7 +143,7 @@ program
       if (context.typescript) console.log(`Test file:    ${context.typescript.testPath} (${FRAMEWORK_NAMES[context.typescript.framework]})`);
       const maxTries = testsFromFiles ? testsFromFiles.length : options.retries + 1;
       // The parent folders hold our own test project.
-      const checkoutDirs = [base.dir, head.dir, dirname(base.dir), dirname(head.dir)];
+      const checkoutDirs = [base, head].flatMap(({ dir, path }) => [dir, path.dirname(dir)]);
 
       let lastRun: { test: NewTest; baseFailure: string } | undefined;
 
@@ -243,6 +240,28 @@ program
           console.log(`Total for ${result.calls.length} AI calls: ${formatCost(totalCost(result.calls))}`);
         }
       }
+    };
+
+    const checkVersions = (repo: string, refs: { base: string; head: string }) => withWorktrees(repo, refs, { links: !sandboxed }, async (base, head) => {
+      await describe(base);
+      await describe(head);
+
+      // Reads the files of both checkouts. None of their code has run yet.
+      const typescript = await collectTypeScriptContext(repo, base, head, options.testProject);
+      const language = typescript ? "TypeScript" : "C#";
+      if (testsFromFiles?.some((test) => isTypeScript(test) !== (typescript !== undefined))) {
+        throw new Error(`The change is checked as ${language}, so --test-file must be a ${typescript ? ".ts" : ".cs"} file.`);
+      }
+      if (typescript && "reason" in typescript) return couldNotTest(`No test was written: ${typescript.reason}`);
+      const csharp = typescript ? undefined : await collectContext(repo, base, head, options.testProject);
+
+      const check = (baseSpace: Workspace, headSpace: Workspace) =>
+        checkClaim(baseSpace, headSpace, () =>
+          typescript
+            ? prepareTypeScriptCheck(claim, baseSpace, headSpace, typescript, options.timeout)
+            : prepareCSharpCheck(claim, baseSpace, headSpace, csharp!, options.timeout),
+        );
+      return sandboxed ? withSandboxes(repo, base, head, language, check) : check(localWorkspace(base), localWorkspace(head));
     });
 
     let verdict: Verdict | undefined;
@@ -250,7 +269,7 @@ program
       if (pullRequest) {
         console.log(`PR:    ${pullRequest.repository}#${pullRequest.number} by ${pullRequest.author}`);
         console.log(`Claim: ${claim}${options.claim === undefined ? " (the title of the pull request)" : ""}`);
-        console.log("This runs the PR's code on your computer. Only check PRs you trust.");
+        console.log(sandboxed ? "This runs the PR's code in a Docker sandbox." : "This runs the PR's code directly on your computer. Only check PRs you trust.");
         console.log("Downloading the pull request...");
         verdict = await withPullRequest(pullRequest, checkVersions);
       } else {
@@ -318,16 +337,15 @@ interface PreparedCheck {
 // Builds both versions and finds the project for the new test, or returns the verdict when that is not possible.
 async function prepareCSharpCheck(
   claim: string,
-  repo: string,
-  base: Checkout,
-  head: Checkout,
-  { testProject: testProjectOption, timeout }: CheckOptions,
+  base: Workspace,
+  head: Workspace,
+  collected: ContextResult,
+  timeout: number,
 ): Promise<PreparedCheck | Verdict> {
-  const collected = await collectContext(repo, base, head, testProjectOption);
-
-  // One after the other: two builds at once could get in each other's way.
-  const baseBuild = await build(base, timeout);
-  const headBuild = await build(head, timeout);
+  const [baseBuild, headBuild] = await onBoth(base, head, (workspace) => {
+    console.log(`Building ${workspace.name}...`);
+    return buildCode(workspace, timeout);
+  });
 
   // Printed before the AI call, so a failed call does not lose it.
   console.log();
@@ -340,7 +358,8 @@ async function prepareCSharpCheck(
     if (missingSdks.length > 0) {
       return couldNotTest(`Install .NET SDK ${missingSdks.join(" and ")} first: https://dotnet.microsoft.com/download/dotnet`);
     }
-    return couldNotTest("Base and head must both build first.");
+    const hint = base.goOffline ? " The sandbox runs Linux and has no logins, so projects for Windows only or with private packages do not build there." : "";
+    return couldNotTest(`Base and head must both build first.${hint}`);
   }
   if ("reason" in collected) {
     return couldNotTest(`No test was written: ${collected.reason}`);
@@ -352,6 +371,8 @@ async function prepareCSharpCheck(
     const file = collected.testProject.existing;
     testProject = csharpProject(file, () => ({ path: file.path }));
     context = { ...collected.context, testProject: file };
+    // The build above leaves this project out when the solution does.
+    if (base.goOffline) await onBoth(base, head, (workspace) => restoreProject(workspace, file.path, timeout));
   } else {
     // Built before the AI call too, so a project that cannot work costs nothing.
     console.log("No xUnit project covers the changed code. Adding MergeTrust's own to both temporary copies...");
@@ -370,32 +391,30 @@ async function prepareCSharpCheck(
     testProject = added.project;
     context = { ...collected.context, testProject: testProject.file, ownProject: { helperProjects } };
   }
+  // The new test does not need the internet. Without it, a test cannot send anything out.
+  await onBoth(base, head, async (workspace) => workspace.goOffline?.());
   return { testProject, context };
 }
 
 // Installs the packages of both versions and tries the test framework, or returns the verdict when that does not work.
 async function prepareTypeScriptCheck(
   claim: string,
-  base: Checkout,
-  head: Checkout,
-  collected: TypeScriptContext,
+  base: Workspace,
+  head: Workspace,
+  { context, setup }: Exclude<TypeScriptContext, { reason: string }>,
   timeout: number,
 ): Promise<PreparedCheck | Verdict> {
-  if ("reason" in collected) return couldNotTest(`No test was written: ${collected.reason}`);
-  const { context, setup } = collected;
-
-  const install = (checkout: Checkout) => {
-    console.log(`Installing the packages of ${checkout.name}...`);
-    return installPackages(checkout, setup.packageFile.path, timeout);
-  };
-  const baseInstall = await install(base);
-  const headInstall = await install(head);
+  const [baseInstall, headInstall] = await onBoth(base, head, (workspace) => {
+    console.log(`Installing the packages of ${workspace.name}...`);
+    return installPackages(workspace, setup.packageFile.path, timeout);
+  });
 
   // Printed before the AI call, so a failed call does not lose it.
   console.log();
   console.log(formatReport(claim, baseInstall, headInstall, "TypeScript"));
   console.log();
   if (!baseInstall.built || !headInstall.built) return couldNotTest("The packages of base and head must both install first.");
+  await onBoth(base, head, async (workspace) => workspace.goOffline?.()); // only the installation needs the internet
 
   console.log(`Trying ${FRAMEWORK_NAMES[setup.framework]} on both versions...`);
   const prepared = await prepareTypeScript(base, head, setup, timeout);
@@ -406,9 +425,11 @@ async function prepareTypeScriptCheck(
   return { testProject: prepared.project, context: { ...context, testProject: prepared.project.file, typescript: prepared.details } };
 }
 
-async function build(checkout: Checkout, timeoutSeconds: number): Promise<BuildResult> {
-  console.log(`Building ${checkout.name}...`);
-  return buildCode(checkout.dir, timeoutSeconds);
+// Containers can work at the same time. On this computer it is one after the other: there, two builds at once
+// could get in each other's way.
+async function onBoth<T>(base: Workspace, head: Workspace, work: (workspace: Workspace) => Promise<T>): Promise<[T, T]> {
+  if (base.goOffline) return Promise.all([work(base), work(head)]);
+  return [await work(base), await work(head)];
 }
 
 async function describe(checkout: Checkout): Promise<void> {

@@ -57,3 +57,10 @@ jobs:
           if ls -d /tmp/mergetrust-* 2> /dev/null; then echo "Temporary folders are left"; exit 1; fi
 
       - run: npm run eval:check
+
+      - name: The sandbox works and leaves nothing behind
+        shell: bash
+        run: |
+          npm run eval:check -- --sandbox discount-applied-twice no-tests-code-trimmed ts-half-fixed ts-jest-free-shipping angular-total-not-updated
+          left="$(docker ps --all --quiet --filter name=mergetrust-)$(docker network ls --quiet --filter name=mergetrust-)"
+          [ -z "$left" ] || { echo "Containers or networks are left: $left"; exit 1; }

@@ -12,8 +12,8 @@ const NO_API_KEYS = Object.fromEntries(Object.values(PROVIDERS).map((provider) =
 
 // Runs `mergetrust check` on an eval repository with a test from a file, just as a user would.
 // It gets no API key, so it can never cost anything.
-export async function checkWithTestFile(repo: string, claim: string, testFile: string): Promise<Verdict> {
-  const output = await runCheck(repo, claim, ["--test-file", testFile], { ...process.env, ...NO_API_KEYS });
+export async function checkWithTestFile(repo: string, claim: string, testFile: string, moreArgs: string[]): Promise<Verdict> {
+  const output = await runCheck(repo, claim, ["--test-file", testFile, ...moreArgs], { ...process.env, ...NO_API_KEYS });
 
   // Read from the text, because exit code 2 can mean "couldn't test" but also an error.
   const match = output.match(/^Verdict: (proven|not proven|couldn't test)\. (.*)$/m);

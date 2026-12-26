@@ -150,7 +150,7 @@ async function findTemplates(base: Checkout, head: Checkout, changedSources: str
       const { text } = await readSource(dir, component);
       for (const [, , url] of text.matchAll(/\btemplateUrl\s*:\s*(["'`])(.+?)\1/g)) found.push(posix.join(posix.dirname(component), url));
     }
-    return found.filter((path) => path.endsWith(".html") && !path.startsWith("../")); // never a file outside the repository
+    return found.filter((path) => path.endsWith(".html") && !/^\.\.\/|\\/.test(path)); // never a file outside the repository
   };
 
   const changed = new Set<string>();

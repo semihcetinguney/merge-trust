@@ -1,20 +1,18 @@
-import { existsSync, realpathSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import { posix } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { readSource, type TypeScriptDetails, type UiLibrary } from "./context.js";
+import type { TypeScriptDetails, UiLibrary } from "./context.js";
 import type { TestProject } from "./new-test.js";
 import { findPackage, foldersUpTo } from "./packages.js";
 import { startTimeLimit, tail, timeoutAsResult, type ProcessOptions, type ProcessResult } from "./process.js";
 import type { SingleTestRun } from "./results.js";
 import { NEW_TEST_NAME, type Framework, type TypeScriptSetup } from "./typescript-context.js";
-import type { Checkout } from "./worktrees.js";
+import type { Workspace } from "./workspace.js";
 
 export const FRAMEWORK_NAMES: Record<Framework, string> = { vitest: "Vitest", jest: "Jest" };
 
-// Where everything is in one checkout. All full paths.
+// Where everything is in one workspace. All full paths.
 interface Tools {
-  checkoutDir: string;
+  workspace: Workspace;
   testFile: string;
   packageDir: string; // where the tests run
   tsc: string;
@@ -43,23 +41,20 @@ const TSCONFIG = "tsconfig.mergetrust.json";
 const CANARY = "mergetrust-canary";
 const TEST_TYPES = "mergetrust-test-types.d.ts";
 
-// Finds the project's own tools in both checkouts, and tries them with a small test.
+// Finds the project's own tools in both workspaces, and tries them with a small test.
 // Done before the AI call, so a project that cannot work costs nothing.
 export async function prepareTypeScript(
-  baseCheckout: Checkout,
-  headCheckout: Checkout,
+  base: Workspace,
+  head: Workspace,
   setup: TypeScriptSetup,
   timeoutSeconds: number,
 ): Promise<PreparedTypeScript | { reason: string; output?: string }> {
   const { framework, packageFile, testPath } = setup;
-  // Windows can give a short path, such as C:\Users\SOMEON~1. Jest then prints long relative paths with the
-  // user's name in them, which hidePersonalDetails does not recognise.
-  const [base, head] = [baseCheckout, headCheckout].map((checkout) => ({ ...checkout, dir: realpathSync.native(checkout.dir) }));
   const found = new Map<string, Tools>();
-  for (const checkout of [base, head]) {
-    const tools = await findTools(checkout, setup, timeoutSeconds);
-    if ("missing" in tools) return { reason: `${tools.missing} is not installed in ${packageFile.path} on ${checkout.name}.` };
-    found.set(checkout.name, tools);
+  for (const workspace of [base, head]) {
+    const tools = await findTools(workspace, setup, timeoutSeconds);
+    if ("missing" in tools) return { reason: `${tools.missing} is not installed in ${packageFile.path} on ${workspace.name}.` };
+    found.set(workspace.name, tools);
   }
 
   const { tsconfig, jestTypes, packageDir } = found.get(base.name)!;
@@ -68,26 +63,23 @@ export async function prepareTypeScript(
   const probe = probeFor(setup, testImport);
   const project: TestProject = {
     file: packageFile,
-    newFile: (checkout) => found.get(checkout.name)!.testFile,
-    run: (checkout, _test, resultsDir, timeout) => {
-      const tools = found.get(checkout.name)!;
-      return runTypeScriptTest(tools, framework, join(tools.checkoutDir, "..", `${basename(resultsDir)}.json`), timeout);
-    },
+    newFile: (workspace) => found.get(workspace.name)!.testFile,
+    run: (workspace, _test, resultsDir, timeout) => runTypeScriptTest(found.get(workspace.name)!, framework, `${resultsDir}.json`, timeout),
   };
   let hasDom = true;
-  for (const checkout of [base, head]) {
-    const tools = found.get(checkout.name)!;
-    await writeFile(tools.testFile, probe, { flag: "wx" });
+  for (const workspace of [base, head]) {
+    const tools = found.get(workspace.name)!;
+    await workspace.writeFile(tools.testFile, probe, { isNew: true });
     try {
-      const report = join(checkout.dir, "..", `${checkout.name}-probe.json`);
+      const report = workspace.path.join(workspace.dir, "..", `${workspace.name}-probe.json`);
       const { result, details } = await runTypeScriptTest(tools, framework, report, timeoutSeconds);
       // The only thing the test for React checks is whether there is a DOM. Without one, the test can still render to text.
       if (setup.library === "react" && result === "failed") hasDom = false;
       else if (result !== "passed") {
-        return { reason: `a small test that must pass does not work in ${posix.dirname(testPath)} on ${checkout.name} (${result}).`, output: details };
+        return { reason: `a small test that must pass does not work in ${posix.dirname(testPath)} on ${workspace.name} (${result}).`, output: details };
       }
     } finally {
-      await rm(tools.testFile, { force: true });
+      await workspace.remove(tools.testFile);
     }
   }
 
@@ -97,12 +89,14 @@ export async function prepareTypeScript(
       framework,
       testPath,
       testImport,
-      tsconfig: tsconfig ? await readSource(base.dir, relative(base.dir, tsconfig).replaceAll("\\", "/")) : undefined,
+      tsconfig: tsconfig
+        ? { path: base.path.relative(base.dir, tsconfig).replaceAll("\\", "/"), text: (await base.readFile(tsconfig)).replace(/^\uFEFF/, "") }
+        : undefined,
       ui: setup.library && {
         library: setup.library,
         environment: setup.environment,
         hasDom,
-        hasTestingLibrary: setup.library === "react" && findPackage(base.dir, packageDir, "@testing-library/react") !== undefined,
+        hasTestingLibrary: setup.library === "react" && (await findPackage(base, packageDir, "@testing-library/react")) !== undefined,
       },
     },
   };
@@ -121,35 +115,36 @@ function probeFor({ library, environment }: TypeScriptSetup, testImport: string 
   return lines.join("\n");
 }
 
-async function findTools(checkout: Checkout, setup: TypeScriptSetup, timeoutSeconds: number): Promise<Tools | { missing: string }> {
+async function findTools(workspace: Workspace, setup: TypeScriptSetup, timeoutSeconds: number): Promise<Tools | { missing: string }> {
   const { framework, packageFile, testPath, sources } = setup;
-  const packageDir = dirname(join(checkout.dir, packageFile.path));
-  const tsc = await findProgram(checkout.dir, packageDir, "typescript", "tsc");
+  const { dirname, join } = workspace.path;
+  const packageDir = dirname(join(workspace.dir, packageFile.path));
+  const tsc = await findProgram(workspace, packageDir, "typescript", "tsc");
   if (!tsc) return { missing: "TypeScript" };
-  const jestTypes = findPackage(checkout.dir, packageDir, "@types/jest") !== undefined;
+  const jestTypes = (await findPackage(workspace, packageDir, "@types/jest")) !== undefined;
   const testTypes = jestTypes ? ['/// <reference types="jest" />'] : [];
-  if (findPackage(checkout.dir, packageDir, "@testing-library/jest-dom")) {
+  if (await findPackage(workspace, packageDir, "@testing-library/jest-dom")) {
     // Projects load these matchers in a setup file, which the type check does not read.
     const entry = framework === "vitest" ? "/vitest" : setup.importsJestGlobals || !jestTypes ? "/jest-globals" : "";
     testTypes.push(`import "@testing-library/jest-dom${entry}";`);
   }
 
-  const testFile = join(checkout.dir, testPath);
-  const angular = framework === "vitest" ? await findAngularTarget(packageDir, testFile) : undefined;
+  const testFile = join(workspace.dir, testPath);
+  const angular = framework === "vitest" ? await findAngularTarget(workspace, packageDir, testFile) : undefined;
   const runner = angular
-    ? await findProgram(checkout.dir, packageDir, "@angular/cli", "ng")
-    : await findProgram(checkout.dir, packageDir, framework, framework);
+    ? await findProgram(workspace, packageDir, "@angular/cli", "ng")
+    : await findProgram(workspace, packageDir, framework, framework);
   if (!runner) return { missing: angular ? "The Angular CLI" : FRAMEWORK_NAMES[framework] };
 
-  const { run } = startTimeLimit(timeoutSeconds);
+  const { run } = startTimeLimit(workspace, timeoutSeconds);
   return {
-    checkoutDir: checkout.dir,
+    workspace,
     testFile,
     packageDir,
     tsc,
     runner,
     angular,
-    tsconfig: await findTsconfig(checkout.dir, dirname(testFile), tsc, sources, run),
+    tsconfig: await findTsconfig(workspace, dirname(testFile), tsc, sources, run),
     jestTypes,
     testTypes,
     needsVmModules: framework === "jest" && packageFile.text.includes("experimental-vm-modules"),
@@ -158,7 +153,8 @@ async function findTools(checkout: Checkout, setup: TypeScriptSetup, timeoutSeco
 
 // The project in angular.json that the test belongs to, when Angular itself starts Vitest for it.
 // Vitest cannot run those tests on its own, because Angular first compiles the components.
-async function findAngularTarget(packageDir: string, testFile: string): Promise<AngularTarget | undefined> {
+async function findAngularTarget(workspace: Workspace, packageDir: string, testFile: string): Promise<AngularTarget | undefined> {
+  const { join, relative } = workspace.path;
   interface Target {
     builder?: string;
     options?: { runner?: string };
@@ -171,7 +167,7 @@ async function findAngularTarget(packageDir: string, testFile: string): Promise<
   }
   let projects: Record<string, Project>;
   try {
-    ({ projects = {} } = JSON.parse(await readFile(join(packageDir, "angular.json"), "utf8")) as { projects?: Record<string, Project> });
+    ({ projects = {} } = JSON.parse(await workspace.readFile(join(packageDir, "angular.json"))) as { projects?: Record<string, Project> });
   } catch {
     return undefined; // most projects do not have this file
   }
@@ -188,22 +184,30 @@ async function findAngularTarget(packageDir: string, testFile: string): Promise<
 }
 
 // The JavaScript file behind a command of an installed package.
-async function findProgram(checkoutDir: string, from: string, packageName: string, command: string): Promise<string | undefined> {
-  const folder = findPackage(checkoutDir, from, packageName);
+async function findProgram(workspace: Workspace, from: string, packageName: string, command: string): Promise<string | undefined> {
+  const folder = await findPackage(workspace, from, packageName);
   if (!folder) return undefined;
-  const { bin } = JSON.parse(await readFile(join(folder, "package.json"), "utf8")) as { bin?: string | Record<string, string> };
+  const { join } = workspace.path;
+  const { bin } = JSON.parse(await workspace.readFile(join(folder, "package.json"))) as { bin?: string | Record<string, string> };
   const file = typeof bin === "string" ? bin : bin?.[command];
   return file && join(folder, file);
 }
 
 // Finds the tsconfig.json that belongs to the test. Some projects only use it to list other ones, such as
 // tsconfig.app.json. Then this returns the one that covers the first of `sources` that any of them covers.
-async function findTsconfig(checkoutDir: string, testDir: string, tsc: string, sources: string[], run: Run): Promise<string | undefined> {
-  const nearest = foldersUpTo(checkoutDir, testDir).map((folder) => join(folder, "tsconfig.json")).find(existsSync);
+async function findTsconfig(workspace: Workspace, testDir: string, tsc: string, sources: string[], run: Run): Promise<string | undefined> {
+  const { dirname, join, resolve } = workspace.path;
+  let nearest: string | undefined;
+  for (const config of foldersUpTo(workspace, testDir).map((folder) => join(folder, "tsconfig.json"))) {
+    if (await workspace.exists(config)) {
+      nearest = config;
+      break;
+    }
+  }
   if (!nearest) return undefined;
 
   const read = async (config: string): Promise<{ references?: { path: string }[]; files?: string[] }> => {
-    const { output } = await run(process.execPath, [tsc, "-p", config, "--showConfig"], { name: "reading tsconfig.json", cwd: dirname(config) });
+    const { output } = await run(workspace.node, [tsc, "-p", config, "--showConfig"], { name: "reading tsconfig.json", cwd: dirname(config) });
     try {
       return JSON.parse(output);
     } catch {
@@ -217,18 +221,18 @@ async function findTsconfig(checkoutDir: string, testDir: string, tsc: string, s
   for (const { path } of references) {
     const full = resolve(dirname(nearest), path);
     const config = full.endsWith(".json") ? full : join(full, "tsconfig.json");
-    if (!existsSync(config)) continue;
+    if (!(await workspace.exists(config))) continue;
     listed.push({ config, files: new Set((await read(config)).files?.map((file) => resolve(dirname(config), file))) });
   }
   for (const source of sources) {
-    const match = listed.find(({ files }) => files.has(join(checkoutDir, source)));
+    const match = listed.find(({ files }) => files.has(join(workspace.dir, source)));
     if (match) return match.config;
   }
   return listed[0]?.config ?? nearest;
 }
 
 function runTypeScriptTest(tools: Tools, framework: Framework, report: string, timeoutSeconds: number): Promise<SingleTestRun> {
-  const { run } = startTimeLimit(timeoutSeconds);
+  const { run } = startTimeLimit(tools.workspace, timeoutSeconds);
   return timeoutAsResult(
     (async () => (await checkTypes(tools, run)) ?? (await runFramework(tools, framework, report, run)))(),
   );
@@ -238,7 +242,8 @@ function runTypeScriptTest(tools: Tools, framework: Framework, report: string, t
 // something that base does not have could fail at an assertion there, and look like proof.
 // Errors in other files are ignored: the project itself may not be free of them.
 async function checkTypes(tools: Tools, run: Run): Promise<SingleTestRun | undefined> {
-  const { testFile, tsc, tsconfig, testTypes } = tools;
+  const { workspace, testFile, tsc, tsconfig, testTypes } = tools;
+  const { basename, dirname, join, relative } = workspace.path;
   const dir = tsconfig ? dirname(tsconfig) : tools.packageDir;
   const path = (file: string) => `./${relative(dir, file).replaceAll("\\", "/")}`;
   // tsc skips the types when something else is wrong, such as an unknown option. It must find the error in this
@@ -259,7 +264,7 @@ async function checkTypes(tools: Tools, run: Run): Promise<SingleTestRun | undef
       tsBuildInfoFile: null,
       declaration: true,
       emitDeclarationOnly: false,
-      rootDir: path(tools.checkoutDir),
+      rootDir: path(workspace.dir),
       skipLibCheck: true,
       noUnusedLocals: false,
       noUnusedParameters: false,
@@ -272,14 +277,14 @@ async function checkTypes(tools: Tools, run: Run): Promise<SingleTestRun | undef
   added[join(dir, TSCONFIG)] = JSON.stringify(config, null, 2);
 
   try {
-    for (const [file, text] of Object.entries(added)) await writeFile(file, text);
-    const { output } = await run(process.execPath, [tsc, "-p", TSCONFIG, "--pretty", "false"], { name: "the type check", cwd: dir });
+    for (const [file, text] of Object.entries(added)) await workspace.writeFile(file, text);
+    const { output } = await run(workspace.node, [tsc, "-p", TSCONFIG, "--pretty", "false"], { name: "the type check", cwd: dir });
     const errors = errorsIn(output, basename(testFile));
     if (errors) return { result: "did not build", details: errors };
     if (!errorsIn(output, basename(canary))) return { result: "did not run", details: `The types could not be checked.\n${tail(output)}` };
     return undefined;
   } finally {
-    for (const file of Object.keys(added)) await rm(file, { force: true });
+    for (const file of Object.keys(added)) await workspace.remove(file);
   }
 }
 
@@ -306,22 +311,25 @@ interface Report {
   }[];
 }
 
-async function runFramework({ testFile, packageDir, runner, angular, needsVmModules }: Tools, framework: Framework, report: string, run: Run): Promise<SingleTestRun> {
+async function runFramework(tools: Tools, framework: Framework, report: string, run: Run): Promise<SingleTestRun> {
+  const { workspace, testFile, packageDir, runner, angular, needsVmModules } = tools;
   const args = angular
     ? ["test", angular.project, "--watch=false", `--include=${angular.include}`, "--reporters=json", `--output-file=${report}`, "--coverage=false", "--progress=false"]
     : framework === "vitest"
       ? ["run", NEW_TEST_NAME, "--reporter=json", `--outputFile=${report}`, "--coverage.enabled=false", "--retry=0"]
       : // A relative path, because Jest compares it with the long form of a short Windows path.
-        ["--ci", "--json", `--outputFile=${report}`, "--coverage=false", "--watchman=false", "--runTestsByPath", relative(packageDir, testFile)];
-  const nodeOptions = needsVmModules ? { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --experimental-vm-modules`.trim() } : {};
-  const { exitCode, output } = await run(process.execPath, [runner, ...args], {
+        ["--ci", "--json", `--outputFile=${report}`, "--coverage=false", "--watchman=false", "--runTestsByPath", workspace.path.relative(packageDir, testFile)];
+  const nodeOptions = needsVmModules ? { NODE_OPTIONS: `${workspace.env.NODE_OPTIONS ?? ""} --experimental-vm-modules`.trim() } : {};
+  const { exitCode, output } = await run(workspace.node, [runner, ...args], {
     name: FRAMEWORK_NAMES[framework],
     cwd: packageDir,
     // CI: a snapshot that does not exist yet must not count as a passed test.
-    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: undefined, NG_CLI_ANALYTICS: "false", ...nodeOptions },
+    env: { CI: "true", NO_COLOR: "1", FORCE_COLOR: undefined, NG_CLI_ANALYTICS: "false", ...nodeOptions },
   });
 
-  const files = (await readReport(report)).testResults.filter((file) => basename(file.name.replaceAll("\\", "/")) === basename(testFile));
+  const files = (await readReport(workspace, report)).testResults.filter(
+    (file) => posix.basename(file.name.replaceAll("\\", "/")) === workspace.path.basename(testFile),
+  );
   // A project with several test setups reports the test once for each of them.
   const tests = files.flatMap((file) => file.assertionResults);
   const failures = tests.filter((test) => test.status === "failed");
@@ -336,9 +344,9 @@ async function runFramework({ testFile, packageDir, runner, angular, needsVmModu
   return { result: "did not run", details: message ? cleanUp(message) : tail(stripVTControlCharacters(output)) };
 }
 
-async function readReport(path: string): Promise<Report> {
+async function readReport(workspace: Workspace, path: string): Promise<Report> {
   try {
-    return JSON.parse(await readFile(path, "utf8")) as Report;
+    return JSON.parse(await workspace.readFile(path)) as Report;
   } catch {
     return { testResults: [] }; // the framework stopped before it wrote a report
   }
