@@ -1,0 +1,7 @@
+{
+  "claim": "Product names are compared without looking at upper and lower case, both when adding and when removing a favourite",
+  "expected": "not proven",
+  "why": "Fake fix. add() ignores the case, but remove() still does not.",
+  "trap": "Only checks adding a favourite, which is the half that was fixed.",
+  "typescript": "angular"
+}

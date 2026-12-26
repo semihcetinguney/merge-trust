@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
-import type { ChangeContext, SourceFile, TypeScriptDetails } from "./context.js";
+import type { ChangeContext, SourceFile, TypeScriptDetails, UiDetails } from "./context.js";
 import type { AIAnswer, AIProvider } from "./provider.js";
 import type { FailedTry } from "./retry.js";
 import { FRAMEWORK_NAMES } from "./typescript.js";
@@ -65,7 +65,35 @@ const CSHARP_RULES: Rules = {
   packages: "Use only packages and projects that the test project already references.",
 };
 
-function typescriptRules({ framework, testPath, testImport }: TypeScriptDetails): Rules {
+const ANGULAR_RULES = [
+  "This is Angular code. Set the test up with TestBed from @angular/core/testing, the way the example test and the changed code do.",
+  "Test a component through its rendered DOM and its events, as a user sees it. Its private and protected members do not compile in a test. Set its inputs with fixture.componentRef.setInput(...).",
+  "Update the DOM after every change, with fixture.detectChanges() or await fixture.whenStable(). Awaiting that is allowed.",
+  "Replace services that use the network or the clock with small fakes in providers.",
+  "An element can be missing on base. Assert that it exists before you use it, because using null counts as a crash.",
+];
+
+function reactRules({ hasDom, hasTestingLibrary }: UiDetails): string[] {
+  const rules = ["This is React code. Test a component through what it renders and its events, as a user sees it, and not through its state."];
+  if (!hasDom) {
+    rules.push("The tests of this project have no DOM. Render with renderToStaticMarkup from react-dom/server, and check the text. If that cannot show the claim, return null for the test.");
+  } else if (hasTestingLibrary) {
+    rules.push(
+      "Render with @testing-library/react. Awaiting its waitFor, or user-event if package.json lists it, is allowed.",
+      "getBy... and findBy... throw when they find nothing, which counts as a crash. Where an element or text can be missing on base, use queryBy... and assert on the result, inside waitFor if it appears later.",
+    );
+  } else {
+    rules.push("Render with createRoot from react-dom/client, inside act from react. An element can be missing on base. Assert that it exists before you use it, because using null counts as a crash.");
+  }
+  return rules;
+}
+
+function uiRules(ui: UiDetails): string[] {
+  const rules = ui.library === "angular" ? ANGULAR_RULES : reactRules(ui);
+  return ui.environment ? [...rules, `The first line of the file must be: ${ui.environment}`] : rules;
+}
+
+function typescriptRules({ framework, testPath, testImport, ui }: TypeScriptDetails): Rules {
   return {
     framework: FRAMEWORK_NAMES[framework],
     compile:
@@ -76,6 +104,7 @@ function typescriptRules({ framework, testPath, testImport }: TypeScriptDetails)
     more: [
       `The file is saved as ${testPath}. Write its relative imports from there, in the same form as the other files do.`,
       testImport ? `Import test and expect from "${testImport}".` : "test and expect are global. Do not import them.",
+      ...(ui ? uiRules(ui) : []),
     ],
   };
 }

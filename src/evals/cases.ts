@@ -16,11 +16,11 @@ const CaseInfo = z.strictObject({
   claim: z.string(),
   expected: z.enum(["proven", "not proven", "couldn't test"]), // the right verdict
   why: z.string(), // why that is the right verdict
-  trap: z.string().optional(), // what is wrong with trap.cs or trap.ts
+  trap: z.string().optional(), // what is wrong with trap.cs, trap.ts or trap.tsx
   // What the shop has instead of its xUnit tests: a folder in evals/other-tests.
   tests: z.enum(["nunit", "mstest", "none"]).optional(),
   // For a case in TypeScript: the shop with these tests, a folder in evals/typescript.
-  typescript: z.enum(["vitest", "jest"]).optional(),
+  typescript: z.enum(["vitest", "jest", "angular", "react"]).optional(),
 });
 
 // A code change with a claim, for which the right verdict is known.
@@ -51,7 +51,7 @@ async function loadCase(name: string): Promise<EvalCase> {
   }
 
   const optionalFile = (file: string) => (existsSync(join(dir, file)) ? join(dir, file) : undefined);
-  const ending = info.typescript ? "ts" : "cs";
+  const ending = info.typescript === "react" ? "tsx" : info.typescript ? "ts" : "cs";
   const evalCase = { ...info, name, dir, proofFile: optionalFile(`proof.${ending}`), trapFile: optionalFile(`trap.${ending}`) };
 
   // A case without a correct test would otherwise be skipped without anyone noticing.

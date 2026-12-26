@@ -26,7 +26,18 @@ export interface TypeScriptDetails {
   testPath: string; // where the new test is saved, for its imports
   testImport: string | undefined; // the package that test and expect come from; undefined when they are global
   tsconfig: SourceFile | undefined;
+  ui: UiDetails | undefined; // only when the change is in Angular or React code
 }
+
+// What the AI needs to know to test a component.
+export interface UiDetails {
+  library: UiLibrary;
+  environment: string | undefined; // a comment that the test must start with, to get a DOM
+  hasDom: boolean;
+  hasTestingLibrary: boolean; // @testing-library/react; not looked up for Angular
+}
+
+export type UiLibrary = "angular" | "react";
 
 // Projects of the repository that MergeTrust's own test project needs.
 export interface ProjectReferences {

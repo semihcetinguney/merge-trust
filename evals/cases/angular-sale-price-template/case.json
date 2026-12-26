@@ -1,0 +1,6 @@
+{
+  "claim": "A product on sale shows its sale price instead of its normal price",
+  "expected": "proven",
+  "why": "Real fix, in the template only. The old template always shows the normal price.",
+  "typescript": "angular"
+}

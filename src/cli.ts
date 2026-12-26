@@ -74,7 +74,7 @@ program
   .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
   .option("--test-project <path>", "test project for the new test, when more than one fits: a .csproj or package.json file, or its folder")
   .addOption(
-    new Option("--test-file <path>", "use the test in this .cs or .ts file instead of asking the AI; repeat it to give a test for each retry")
+    new Option("--test-file <path>", "use the test in this .cs, .ts or .tsx file instead of asking the AI; repeat it to give a test for each retry")
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
       .conflicts("dryRun"),
   )

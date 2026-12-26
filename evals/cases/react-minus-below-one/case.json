@@ -1,0 +1,6 @@
+{
+  "claim": "The minus button does not lower the quantity below 1",
+  "expected": "proven",
+  "why": "Real fix. The old code goes on to 0 and below.",
+  "typescript": "react"
+}

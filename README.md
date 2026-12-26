@@ -2,7 +2,7 @@
 
 MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
 
-It is a command-line tool for .NET and TypeScript projects. A .NET project can have xUnit, NUnit or MSTest tests, or no tests at all. A TypeScript project needs [Vitest](https://vitest.dev) or [Jest](https://jestjs.io).
+It is a command-line tool for .NET and TypeScript projects, including Angular and React. A .NET project can have xUnit, NUnit or MSTest tests, or no tests at all. A TypeScript project needs [Vitest](https://vitest.dev) or [Jest](https://jestjs.io).
 
 ## Why
 
@@ -58,7 +58,7 @@ If your project asks for a .NET SDK that is not installed, the verdict is `could
 
 ### TypeScript projects
 
-MergeTrust checks a change as TypeScript when it changes `.ts` or `.tsx` files. It covers plain TypeScript, such as functions and classes. Angular and React components are not supported yet.
+MergeTrust checks a change as TypeScript when it changes `.ts` or `.tsx` files, or the `.html` template of an Angular component. It covers plain TypeScript, such as functions and classes, and [Angular and React](#angular-and-react).
 
 - The new test is a Vitest or Jest test, whichever your project uses. It is saved next to an existing test, in the temporary copies only.
 - MergeTrust checks the types of the new test on both versions. Vitest does not do that itself, and then a test that uses something the old code does not have could look like proof. Type errors in other files are ignored.
@@ -66,6 +66,21 @@ MergeTrust checks a change as TypeScript when it changes `.ts` or `.tsx` files. 
 - Install scripts are turned off, so a project that needs one, for example to generate code, can end with `couldn't test`. So can a package in a monorepo that must be built before its tests run.
 - Before the AI call it runs a small test that must pass. If that fails, nothing is sent to the AI.
 - If a change touches both C# and TypeScript code that can be tested, choose one with `--test-project`: a `.csproj` or `package.json` file.
+
+### Angular and React
+
+**Angular:** components, their templates, and services.
+
+- It works with Vitest through `ng test`, which is the default for new projects since Angular 21, and with Jest.
+- Projects that test with Karma are not supported. The verdict is then `couldn't test`.
+- If only the component or only its `.html` template changed, the AI gets to see the other one too. Other `.html` files are never sent.
+
+**React:** components in `.tsx` files. Components in `.jsx` files are not supported.
+
+- The test uses [Testing Library](https://testing-library.com/react) if your project has it, and React's own functions if not.
+- If your tests have no DOM, such as jsdom, the test can only check the first render of a component, not clicks.
+
+A test that looks for an element with `getBy...` crashes when it is missing, and a crash never counts as proof. The AI is told to write such a check as an assertion.
 
 ### What decides the verdict
 
@@ -126,12 +141,14 @@ This is a small number, and not a random choice: I picked pull requests that I e
 
 ### What these numbers do not show
 
-- There are only 16 cases of my own. They are small, and I made them myself. Real pull requests are larger and messier, and I have checked only a few.
+- The tables above rest on only 16 cases of my own. They are small, and I made them myself. Real pull requests are larger and messier, and I have checked only a few.
 - In the first table, the 18 fake fixes are 6 different ones, each checked 3 times. Repeating them shows how steady a model is, not how it does on other code.
 - Opus and Sonnet got everything right, so these cases are too easy to tell them apart. That does not prove that they are equally good.
 - The reviewer changed a verdict in only one case, in 2 runs. Its value in the full process rests on that case plus the 8 hand-written tests.
 - Only Sonnet has run the four newer cases, and only once.
 - All the numbers above are for C#. Four TypeScript cases, whose names start with `ts-`, were run once with an AI, on 2026-12-26: Sonnet wrote the tests, with Opus as the reviewer, and all 4 verdicts were right, for $0.043.
+
+- Six cases for Angular and React, whose names start with `angular-` and `react-`, have only been checked with hand-written tests. No AI has run them yet.
 
 The cases are in [`evals/cases`](evals/cases).
 

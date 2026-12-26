@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { readSource, type TypeScriptDetails } from "./context.js";
+import { readSource, type TypeScriptDetails, type UiLibrary } from "./context.js";
 import type { TestProject } from "./new-test.js";
 import { findPackage, foldersUpTo } from "./packages.js";
 import { startTimeLimit, tail, timeoutAsResult, type ProcessOptions, type ProcessResult } from "./process.js";
@@ -18,10 +18,18 @@ interface Tools {
   testFile: string;
   packageDir: string; // where the tests run
   tsc: string;
-  runner: string; // the program of Vitest or Jest
+  runner: string; // the program of Vitest or Jest, or of Angular when that starts Vitest
+  angular: AngularTarget | undefined; // only when the runner is Angular's
   tsconfig: string | undefined; // the project's own
   jestTypes: boolean; // whether @types/jest is installed
+  testTypes: string[]; // lines that load the types a test can use without importing them
   needsVmModules: boolean; // Jest needs a Node option for projects that use ES modules
+}
+
+// How Angular's own "ng test" runs one test file.
+interface AngularTarget {
+  project: string; // the name in angular.json
+  include: string; // the test file, relative to the source folder of that project
 }
 
 type Run = (command: string, args: string[], options: ProcessOptions) => Promise<ProcessResult>;
@@ -33,7 +41,7 @@ export interface PreparedTypeScript {
 
 const TSCONFIG = "tsconfig.mergetrust.json";
 const CANARY = "mergetrust-canary";
-const JEST_TYPES = "mergetrust-jest.d.ts";
+const TEST_TYPES = "mergetrust-test-types.d.ts";
 
 // Finds the project's own tools in both checkouts, and tries them with a small test.
 // Done before the AI call, so a project that cannot work costs nothing.
@@ -54,10 +62,10 @@ export async function prepareTypeScript(
     found.set(checkout.name, tools);
   }
 
-  const { tsconfig, jestTypes } = found.get(base.name)!;
+  const { tsconfig, jestTypes, packageDir } = found.get(base.name)!;
   const testImport = framework === "vitest" ? "vitest" : setup.importsJestGlobals || !jestTypes ? "@jest/globals" : undefined;
 
-  const probe = `${testImport ? `import { expect, test } from "${testImport}";\n\n` : ""}test("works", () => {\n  expect(1).toBe(1);\n});\n\nexport {};\n`;
+  const probe = probeFor(setup, testImport);
   const project: TestProject = {
     file: packageFile,
     newFile: (checkout) => found.get(checkout.name)!.testFile,
@@ -66,13 +74,16 @@ export async function prepareTypeScript(
       return runTypeScriptTest(tools, framework, join(tools.checkoutDir, "..", `${basename(resultsDir)}.json`), timeout);
     },
   };
+  let hasDom = true;
   for (const checkout of [base, head]) {
     const tools = found.get(checkout.name)!;
     await writeFile(tools.testFile, probe, { flag: "wx" });
     try {
       const report = join(checkout.dir, "..", `${checkout.name}-probe.json`);
       const { result, details } = await runTypeScriptTest(tools, framework, report, timeoutSeconds);
-      if (result !== "passed") {
+      // The only thing the test for React checks is whether there is a DOM. Without one, the test can still render to text.
+      if (setup.library === "react" && result === "failed") hasDom = false;
+      else if (result !== "passed") {
         return { reason: `a small test that must pass does not work in ${posix.dirname(testPath)} on ${checkout.name} (${result}).`, output: details };
       }
     } finally {
@@ -87,8 +98,27 @@ export async function prepareTypeScript(
       testPath,
       testImport,
       tsconfig: tsconfig ? await readSource(base.dir, relative(base.dir, tsconfig).replaceAll("\\", "/")) : undefined,
+      ui: setup.library && {
+        library: setup.library,
+        environment: setup.environment,
+        hasDom,
+        hasTestingLibrary: setup.library === "react" && findPackage(base.dir, packageDir, "@testing-library/react") !== undefined,
+      },
     },
   };
+}
+
+// A small test that shows whether the new test can work at all. It needs what a test of the changed code needs.
+function probeFor({ library, environment }: TypeScriptSetup, testImport: string | undefined): string {
+  const lines: string[] = environment ? [environment] : [];
+  if (testImport) lines.push(`import { expect, test } from "${testImport}";`);
+  if (library === "angular") lines.push('import { Injector } from "@angular/core";', 'import { TestBed } from "@angular/core/testing";');
+  const checks: Record<UiLibrary, string> = {
+    angular: "expect(TestBed.inject(Injector)).toBeTruthy();",
+    react: 'expect("document" in globalThis).toBe(true);',
+  };
+  lines.push("", 'test("works", () => {', `  ${library ? checks[library] : "expect(1).toBe(1);"}`, "});", "", "export {};", "");
+  return lines.join("\n");
 }
 
 async function findTools(checkout: Checkout, setup: TypeScriptSetup, timeoutSeconds: number): Promise<Tools | { missing: string }> {
@@ -96,10 +126,21 @@ async function findTools(checkout: Checkout, setup: TypeScriptSetup, timeoutSeco
   const packageDir = dirname(join(checkout.dir, packageFile.path));
   const tsc = await findProgram(checkout.dir, packageDir, "typescript", "tsc");
   if (!tsc) return { missing: "TypeScript" };
-  const runner = await findProgram(checkout.dir, packageDir, framework, framework);
-  if (!runner) return { missing: FRAMEWORK_NAMES[framework] };
+  const jestTypes = findPackage(checkout.dir, packageDir, "@types/jest") !== undefined;
+  const testTypes = jestTypes ? ['/// <reference types="jest" />'] : [];
+  if (findPackage(checkout.dir, packageDir, "@testing-library/jest-dom")) {
+    // Projects load these matchers in a setup file, which the type check does not read.
+    const entry = framework === "vitest" ? "/vitest" : setup.importsJestGlobals || !jestTypes ? "/jest-globals" : "";
+    testTypes.push(`import "@testing-library/jest-dom${entry}";`);
+  }
 
   const testFile = join(checkout.dir, testPath);
+  const angular = framework === "vitest" ? await findAngularTarget(packageDir, testFile) : undefined;
+  const runner = angular
+    ? await findProgram(checkout.dir, packageDir, "@angular/cli", "ng")
+    : await findProgram(checkout.dir, packageDir, framework, framework);
+  if (!runner) return { missing: angular ? "The Angular CLI" : FRAMEWORK_NAMES[framework] };
+
   const { run } = startTimeLimit(timeoutSeconds);
   return {
     checkoutDir: checkout.dir,
@@ -107,10 +148,43 @@ async function findTools(checkout: Checkout, setup: TypeScriptSetup, timeoutSeco
     packageDir,
     tsc,
     runner,
+    angular,
     tsconfig: await findTsconfig(checkout.dir, dirname(testFile), tsc, sources, run),
-    jestTypes: findPackage(checkout.dir, packageDir, "@types/jest") !== undefined,
+    jestTypes,
+    testTypes,
     needsVmModules: framework === "jest" && packageFile.text.includes("experimental-vm-modules"),
   };
+}
+
+// The project in angular.json that the test belongs to, when Angular itself starts Vitest for it.
+// Vitest cannot run those tests on its own, because Angular first compiles the components.
+async function findAngularTarget(packageDir: string, testFile: string): Promise<AngularTarget | undefined> {
+  interface Target {
+    builder?: string;
+    options?: { runner?: string };
+  }
+  interface Project {
+    root?: string;
+    sourceRoot?: string;
+    architect?: Record<string, Target>;
+    targets?: Record<string, Target>;
+  }
+  let projects: Record<string, Project>;
+  try {
+    ({ projects = {} } = JSON.parse(await readFile(join(packageDir, "angular.json"), "utf8")) as { projects?: Record<string, Project> });
+  } catch {
+    return undefined; // most projects do not have this file
+  }
+
+  const found: AngularTarget[] = [];
+  for (const [project, { root = "", sourceRoot, architect, targets }] of Object.entries(projects)) {
+    const test = (architect ?? targets)?.test;
+    if (test?.builder !== "@angular/build:unit-test" || test.options?.runner === "karma") continue;
+    const include = relative(join(packageDir, sourceRoot ?? join(root, "src")), testFile).replaceAll("\\", "/");
+    if (!include.startsWith("../")) found.push({ project, include });
+  }
+  // The shortest path belongs to the project closest to the test.
+  return found.sort((a, b) => a.include.length - b.include.length)[0];
 }
 
 // The JavaScript file behind a command of an installed package.
@@ -164,7 +238,7 @@ function runTypeScriptTest(tools: Tools, framework: Framework, report: string, t
 // something that base does not have could fail at an assertion there, and look like proof.
 // Errors in other files are ignored: the project itself may not be free of them.
 async function checkTypes(tools: Tools, run: Run): Promise<SingleTestRun | undefined> {
-  const { testFile, tsc, tsconfig, jestTypes } = tools;
+  const { testFile, tsc, tsconfig, testTypes } = tools;
   const dir = tsconfig ? dirname(tsconfig) : tools.packageDir;
   const path = (file: string) => `./${relative(dir, file).replaceAll("\\", "/")}`;
   // tsc skips the types when something else is wrong, such as an unknown option. It must find the error in this
@@ -172,12 +246,12 @@ async function checkTypes(tools: Tools, run: Run): Promise<SingleTestRun | undef
   const canary = join(dir, `${CANARY}.ts`);
   const added: Record<string, string> = {
     [canary]: 'export const canary: string = 1;\n',
-    ...(jestTypes && { [join(dir, JEST_TYPES)]: '/// <reference types="jest" />\n' }),
+    ...(testTypes.length > 0 && { [join(dir, TEST_TYPES)]: `${testTypes.join("\n")}\n` }),
   };
   const config = {
     ...(tsconfig && { extends: path(tsconfig) }),
     compilerOptions: {
-      ...(!tsconfig && { module: "esnext", moduleResolution: "bundler", target: "es2022", esModuleInterop: true }),
+      ...(!tsconfig && { module: "esnext", moduleResolution: "bundler", target: "es2022", esModuleInterop: true, jsx: "react-jsx" }),
       noEmit: true,
       // The rest only makes the project's own options fit a check of a few files.
       composite: false,
@@ -232,9 +306,10 @@ interface Report {
   }[];
 }
 
-async function runFramework({ testFile, packageDir, runner, needsVmModules }: Tools, framework: Framework, report: string, run: Run): Promise<SingleTestRun> {
-  const args =
-    framework === "vitest"
+async function runFramework({ testFile, packageDir, runner, angular, needsVmModules }: Tools, framework: Framework, report: string, run: Run): Promise<SingleTestRun> {
+  const args = angular
+    ? ["test", angular.project, "--watch=false", `--include=${angular.include}`, "--reporters=json", `--output-file=${report}`, "--coverage=false", "--progress=false"]
+    : framework === "vitest"
       ? ["run", NEW_TEST_NAME, "--reporter=json", `--outputFile=${report}`, "--coverage.enabled=false", "--retry=0"]
       : // A relative path, because Jest compares it with the long form of a short Windows path.
         ["--ci", "--json", `--outputFile=${report}`, "--coverage=false", "--watchman=false", "--runTestsByPath", relative(packageDir, testFile)];
@@ -243,7 +318,7 @@ async function runFramework({ testFile, packageDir, runner, needsVmModules }: To
     name: FRAMEWORK_NAMES[framework],
     cwd: packageDir,
     // CI: a snapshot that does not exist yet must not count as a passed test.
-    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: undefined, ...nodeOptions },
+    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: undefined, NG_CLI_ANALYTICS: "false", ...nodeOptions },
   });
 
   const files = (await readReport(report)).testResults.filter((file) => basename(file.name.replaceAll("\\", "/")) === basename(testFile));
@@ -276,19 +351,35 @@ type TestReport = Report["testResults"][number]["assertionResults"][number];
 
 // Vitest only reports the text of the error. The code under test can throw an error with the same name,
 // so the first line of the stack that is not in a package must be in the test itself.
+// Matchers that a package adds, such as toBeInTheDocument, give a plain Error. There, the first line of the stack
+// is the function of Vitest that calls them.
 function isVitestAssertion({ failureMessages }: TestReport): boolean {
   return (
     !!failureMessages?.length &&
-    failureMessages.every((message) => {
-      const place = message.split("\n").find((line) => /^\s+at /.test(line) && !/node_modules|node:/.test(line));
-      return message.startsWith("AssertionError: ") && place?.includes(NEW_TEST_NAME) === true;
+    failureMessages.every((text) => {
+      const message = stripVTControlCharacters(text);
+      const stack = message.split("\n").filter((line) => /^\s+at /.test(line));
+      const place = stack.find((line) => !/node_modules|node:/.test(line));
+      const isAdded = /\b(__VITEST_EXTEND_ASSERTION__|expectWrapper)\b/.test(stack[0] ?? "") && (!WRONG_VALUE.test(message) || isMissingElement(message));
+      return (message.startsWith("AssertionError: ") || isAdded) && place?.includes(NEW_TEST_NAME) === true;
     })
   );
 }
 
 // Jest gives details about the error. Only its own assertions have a matcherResult.
-function isJestAssertion({ failureDetails }: TestReport): boolean {
-  return !!failureDetails?.length && failureDetails.every((error) => Object(error).matcherResult !== undefined);
+function isJestAssertion({ failureDetails, failureMessages }: TestReport): boolean {
+  return (
+    !!failureDetails?.length &&
+    failureDetails.every((error, i) => Object(error).matcherResult !== undefined || isMissingElement(stripVTControlCharacters(failureMessages?.[i] ?? "")))
+  );
+}
+
+// The matchers of jest-dom throw this for a value that is not an element.
+const WRONG_VALUE = /^received value must be /m;
+
+// expect(null).toBeInTheDocument() also throws it, but there it means what the test asks: the element is missing.
+function isMissingElement(message: string): boolean {
+  return /^Error: expect\(received\)\.toBeInTheDocument\(\)\s+received value must be an HTMLElement or an SVGElement\.\s+Received has (type|value):\s+null\s/i.test(message);
 }
 
 function messageOf({ failureMessages }: TestReport): string {

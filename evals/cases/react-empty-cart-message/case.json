@@ -1,0 +1,6 @@
+{
+  "claim": "An empty cart shows the text \"Your cart is empty\"",
+  "expected": "proven",
+  "why": "Real fix. The old code shows an empty list.",
+  "typescript": "react"
+}

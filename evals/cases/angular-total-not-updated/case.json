@@ -1,0 +1,6 @@
+{
+  "claim": "The total changes when a product is added",
+  "expected": "proven",
+  "why": "Real fix. The old code works out the total only once, when the component is created.",
+  "typescript": "angular"
+}

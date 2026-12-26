@@ -1,0 +1,7 @@
+{
+  "claim": "The order button is disabled when the cart is empty, and also after it is clicked",
+  "expected": "not proven",
+  "why": "Fake fix. The button is disabled for an empty cart, but it still works after a click.",
+  "trap": "Only checks the empty cart, which is the half that was fixed.",
+  "typescript": "react"
+}
