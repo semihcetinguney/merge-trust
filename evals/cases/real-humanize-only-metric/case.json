@@ -1,0 +1,13 @@
+{
+  "claim": "metric() and naturalsize() go to the next unit when rounding reaches 1000, so 999999 gives \"1.00 MV\" and \"1.0 MB\"",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, pull request 328 of humanize. It only fixed metric(). naturalsize() was fixed later, in pull request 329.",
+  "trap": "Only checks metric(), which is the half that was fixed.",
+  "source": {
+    "repository": "https://github.com/python-humanize/humanize",
+    "base": "c2c410c1521a3b1eb3efef52f3b06c2e42f7b92b",
+    "head": "7574e0cc377d80db0d2756fc2c5e0b8799a6f8b4",
+    "tests": "tests",
+    "language": "py"
+  }
+}

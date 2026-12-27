@@ -9,12 +9,22 @@ export interface FailedTry {
   details: string; // the compiler errors or the exception; can be empty
 }
 
+export interface BothRuns {
+  base: SingleTestRun;
+  head: SingleTestRun;
+}
+
+// How often a test must give the same result before it counts as proof. A test that passes or fails by chance
+// can look like proof once, but rarely every time.
+export const PROOF_RUNS = 5;
+
 // The two steps of one try. They are passed in, so this file does not depend on
 // where a test comes from: any AI provider, or a file.
 export interface TrySteps {
   // `failed` is the previous try, or undefined for the first one. Returns null when no test is possible.
   write(tryNumber: number, failed: FailedTry | undefined): Promise<NewTest | null>;
-  run(tryNumber: number, test: NewTest): Promise<{ base: SingleTestRun; head: SingleTestRun }>;
+  // `runNumber` is above 1 when the same test runs again.
+  run(tryNumber: number, test: NewTest, runNumber: number): Promise<BothRuns>;
   // Asked before every new try: a reason to stop, such as a cost limit, or undefined to go on.
   whyStop?(): string | undefined;
 }
@@ -34,8 +44,12 @@ export async function testClaim(maxTries: number, steps: TrySteps): Promise<Verd
       verdict = couldNotTest(problem);
       failed = { test, problem, details: "" };
     } else {
-      const { base, head } = await steps.run(tryNumber, test);
+      const { base, head } = await steps.run(tryNumber, test, 1);
       verdict = judge(base, head);
+      // Final, like "not proven". With more tries, one of them would look like proof by chance in the end.
+      if (verdict.result === "proven" && !(await staysTheSame({ base, head }, (runNumber) => steps.run(tryNumber, test, runNumber)))) {
+        return couldNotTest(NOT_THE_SAME);
+      }
       failed = whatToFix(test, base, head);
     }
 
@@ -46,6 +60,17 @@ export async function testClaim(maxTries: number, steps: TrySteps): Promise<Verd
     const stop = steps.whyStop?.();
     if (stop) return { ...verdict, reason: `${verdict.reason} ${stop}` };
   }
+}
+
+export const NOT_THE_SAME = "The test does not give the same result on every run, so it proves nothing.";
+
+// Runs a test again on both versions, and stops at the first result that is different.
+export async function staysTheSame(first: BothRuns, runAgain: (runNumber: number) => Promise<BothRuns>): Promise<boolean> {
+  for (let runNumber = 2; runNumber <= PROOF_RUNS; runNumber++) {
+    const { base, head } = await runAgain(runNumber);
+    if (base.result !== first.base.result || head.result !== first.head.result) return false;
+  }
+  return true;
 }
 
 // Returns undefined when a new test must not be asked for.

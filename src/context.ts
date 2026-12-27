@@ -114,7 +114,7 @@ export async function collectContext(
   };
 
   const files = [...context.baseFiles, ...("existing" in testProject ? [testProject.existing] : []), ...(context.exampleTest ? [context.exampleTest] : [])];
-  const problem = sizeProblem(context.diff, files);
+  const problem = warnAboutSize(context.diff, files);
   if (problem) return { reason: problem };
   return { context, testProject };
 }
@@ -124,8 +124,20 @@ export function readDiff(base: Checkout, head: Checkout, patterns: string[]): Pr
 }
 
 export function sizeProblem(diff: string, files: SourceFile[]): string | undefined {
-  const size = files.reduce((total, file) => total + file.text.length, diff.length);
-  return size > MAX_CHARACTERS ? `the change is too large to send (${size} characters, the limit is ${MAX_CHARACTERS}).` : undefined;
+  const parts = [{ path: "the diff", size: diff.length }, ...files.map(({ path, text }) => ({ path, size: text.length }))];
+  const total = parts.reduce((sum, part) => sum + part.size, 0);
+  if (total <= MAX_CHARACTERS) return undefined;
+  const number = (size: number) => size.toLocaleString("en-US");
+  // The user cannot see what else is sent, such as an example test, so the cause is named.
+  const largest = parts.sort((a, b) => b.size - a.size).slice(0, 2).map(({ path, size }) => `${path} (${number(size)})`);
+  return `the change is too large to send: ${number(total)} characters with the files that belong to it, and the limit is ${number(MAX_CHARACTERS)}. The largest parts are ${largest.join(" and ")}.`;
+}
+
+// For a change that is refused because of its size. The warning comes right away, and the verdict repeats the reason.
+export function warnAboutSize(diff: string, files: SourceFile[]): string | undefined {
+  const problem = sizeProblem(diff, files);
+  if (problem) console.log(`Warning: ${problem} Nothing is sent to the AI.`);
+  return problem;
 }
 
 function chooseTestProject(

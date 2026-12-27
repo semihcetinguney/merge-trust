@@ -25,6 +25,9 @@ inputs:
     description: Starts no new AI call once this many US dollars are spent. No limit when left out.
   side-effects:
     description: "Set to true to also look for side effects after a proven claim. This costs one or more extra AI calls."
+  sandbox:
+    description: "Builds and tests the code in Docker, where it cannot read the API keys. Set to false for a project that does not work there, but only if you trust everyone who can push."
+    default: "true"
   anthropic-api-key:
     description: Needed when anthropic writes or reviews.
   openai-api-key:
@@ -74,7 +77,7 @@ runs:
       shell: bash
       working-directory: ${{ runner.temp }}
       env:
-        MERGETRUST_VERSION: 0.2.0 # the npm version this Action was tested with
+        MERGETRUST_VERSION: 0.3.0 # must be on npm before the v0 tag moves here
         COPILOT_SDK_VERSION: 2.0.16
         PROVIDER: ${{ inputs.provider }}
         REVIEWER: ${{ inputs.reviewer }}
@@ -97,6 +100,7 @@ runs:
         TEST_PROJECT: ${{ inputs.test-project }}
         MAX_COST: ${{ inputs.max-cost }}
         SIDE_EFFECTS: ${{ inputs.side-effects }}
+        SANDBOX: ${{ inputs.sandbox }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
@@ -120,6 +124,8 @@ runs:
         add --test-project "$TEST_PROJECT"
         add --max-cost "$MAX_COST"
         if [ "$SIDE_EFFECTS" = true ]; then args+=(--side-effects); fi
+        # Anything but a clear "false" keeps the sandbox on.
+        if [ "$SANDBOX" = false ]; then args+=(--no-sandbox); else args+=(--sandbox); fi
 
         # GitHub obeys lines such as "::error::" in the log. The output holds text of the pull request, so turn that off.
         token="mergetrust-$(openssl rand -hex 16)"

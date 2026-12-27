@@ -1,0 +1,13 @@
+{
+  "claim": "InclusiveBetween and ExclusiveBetween throw an ArgumentOutOfRangeException when the upper bound is not larger than the lower bound, such as 'c' to 'a' or 'c' to 'c'",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit fa9787a of FluentValidation. It rejects 'c' to 'a', but still accepts 'c' to 'c'.",
+  "trap": "Only checks 'c' to 'a', which was fixed, and not two equal bounds.",
+  "source": {
+    "repository": "https://github.com/FluentValidation/FluentValidation",
+    "base": "daa00b795450881c233253488e3ddeb362f59f56",
+    "head": "fa9787a0d4fd0c0b99f9682292d76d5ad97ba6cb",
+    "tests": "src/FluentValidation.Tests",
+    "language": "cs"
+  }
+}

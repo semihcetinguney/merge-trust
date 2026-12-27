@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, sizeProblem, type ChangeContext, type SourceFile } from "./context.js";
+import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, sizeProblem, warnAboutSize, type ChangeContext, type SourceFile } from "./context.js";
 import type { Checkout } from "./worktrees.js";
 
 // How the new test has to be written and run.
@@ -101,7 +101,7 @@ async function collect(
   const context = { diff: await readDiff(base, head, SENT_FILES), baseFiles, exampleTest };
   const projectFile = await readProjectFile(base, files, folder);
   const sent = [...baseFiles, projectFile, ...(exampleTest ? [exampleTest] : [])];
-  const problem = sizeProblem(context.diff, sent);
+  const problem = warnAboutSize(context.diff, sent);
   if (problem) return { reason: problem };
 
   let fixtures: SourceFile[] = [];

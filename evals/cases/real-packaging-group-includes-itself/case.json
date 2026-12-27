@@ -1,0 +1,12 @@
+{
+  "claim": "A dependency group that includes itself under another spelling, such as \"Group1\" for \"group1\", is reported as including itself",
+  "expected": "proven",
+  "why": "Real fix, pull request 1519 of packaging. It was reported as a cycle between two groups.",
+  "source": {
+    "repository": "https://github.com/pypa/packaging",
+    "base": "8e21512a575ff7cab33e15f77d5f67f278271f07",
+    "head": "8efde605cc2666f4ab75e028b578b395ba288401",
+    "tests": "tests",
+    "language": "py"
+  }
+}

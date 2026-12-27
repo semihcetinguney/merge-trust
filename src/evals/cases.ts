@@ -12,6 +12,8 @@ const TYPESCRIPT_DIR = join(EVALS_DIR, "typescript");
 const PYTHON_DIR = join(EVALS_DIR, "python");
 const CASES_DIR = join(EVALS_DIR, "cases");
 
+const COMMIT = z.string().regex(/^[0-9a-f]{40}$/);
+
 // The content of a case.json. Only the claim is ever sent to the AI.
 const CaseInfo = z.strictObject({
   claim: z.string(),
@@ -19,6 +21,18 @@ const CaseInfo = z.strictObject({
   why: z.string(), // why that is the right verdict
   trap: z.string().optional(), // what is wrong with trap.cs, or trap.ts, trap.tsx or trap.py
   sideEffect: z.string().optional(), // what the fix broke next to its claim, which side-effect.cs, .ts, .tsx or .py shows
+  // For a bug fix from an open-source project, instead of a change to one of the shops. Its code is downloaded.
+  source: z
+    .strictObject({
+      repository: z.string().regex(/^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/),
+      base: COMMIT,
+      head: COMMIT,
+      // The folder with the project's own tests. It stays as it was in base, because the tests that came with
+      // the fix would show the AI what to write.
+      tests: z.string(),
+      language: z.enum(["cs", "ts", "py"]), // the ending of proof.cs, proof.ts or proof.py
+    })
+    .optional(),
   // What the shop has instead of its xUnit tests: a folder in evals/other-tests.
   tests: z.enum(["nunit", "mstest", "none"]).optional(),
   // For a case in TypeScript: the shop with these tests, a folder in evals/typescript.
@@ -56,7 +70,7 @@ async function loadCase(name: string): Promise<EvalCase> {
   }
 
   const optionalFile = (file: string) => (existsSync(join(dir, file)) ? join(dir, file) : undefined);
-  const ending = info.typescript === "react" ? "tsx" : info.typescript ? "ts" : info.python ? "py" : "cs";
+  const ending = info.source ? info.source.language : info.typescript === "react" ? "tsx" : info.typescript ? "ts" : info.python ? "py" : "cs";
   const evalCase = {
     ...info,
     name,
@@ -94,6 +108,8 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
   };
   for (const [name, value] of Object.entries(settings)) await git(dir, ["config", name, value]);
 
+  if (evalCase.source) return downloadCode(evalCase.source, dir);
+
   const [template, sourceDir] = foldersOf(evalCase, dir);
   await cp(template, dir, {
     recursive: true,
@@ -107,6 +123,19 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
   await commit(dir, "Old code");
 
   await cp(join(evalCase.dir, "head"), sourceDir, { recursive: true });
+  await commit(dir, "New code");
+}
+
+// Makes the same two commits from the code of a real project. The commits are new, so they say nothing about the fix.
+async function downloadCode({ repository, base, head, tests }: NonNullable<EvalCase["source"]>, dir: string): Promise<void> {
+  await git(dir, ["fetch", "--quiet", "--depth", "1", repository, base, head]);
+  await git(dir, ["read-tree", "--reset", "-u", base]);
+  await rm(join(dir, "global.json"), { force: true }); // so that any newer .NET SDK can build it
+  await commit(dir, "Old code");
+  await git(dir, ["read-tree", "--reset", "-u", head]);
+  await git(dir, ["rm", "-r", "--quiet", "--force", "--", tests]);
+  await git(dir, ["checkout", "--quiet", base, "--", tests]);
+  await rm(join(dir, "global.json"), { force: true });
   await commit(dir, "New code");
 }
 

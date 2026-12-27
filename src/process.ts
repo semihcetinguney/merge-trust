@@ -89,7 +89,8 @@ export function runProgram(
     // With a shell, Node wants the whole command as one text.
     const child = spawn(shell ? [command, ...args].join(" ") : command, shell ? [] : args, {
       cwd,
-      // The code under test runs with these variables, so it must not get any API key or token.
+      // The code under test runs with these variables, so it must not get any API key or token. This is no real
+      // protection: without the sandbox, that code can still read them from MergeTrust itself, such as in /proc on Linux.
       env: { ...env, ...NO_KEYS },
       shell,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],

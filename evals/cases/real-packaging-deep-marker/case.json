@@ -1,0 +1,12 @@
+{
+  "claim": "A marker with 10,000 nested parentheses is refused with InvalidMarker, instead of ending in a RecursionError",
+  "expected": "proven",
+  "why": "Real fix, pull request 1450 of packaging. The RecursionError of Python came out before.",
+  "source": {
+    "repository": "https://github.com/pypa/packaging",
+    "base": "7f97c257563e57a85627bb7e2d6b165ccee67fbf",
+    "head": "4d7875f85e64aa9d56fe69af5eb017e796659fd1",
+    "tests": "tests",
+    "language": "py"
+  }
+}

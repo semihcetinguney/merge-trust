@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, sizeProblem, type ChangeContext, type SourceFile, type UiLibrary } from "./context.js";
+import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, warnAboutSize, type ChangeContext, type SourceFile, type UiLibrary } from "./context.js";
 import type { Checkout } from "./worktrees.js";
 
 export type Framework = "vitest" | "jest";
@@ -117,7 +117,7 @@ async function collect(
 
   const sentFiles = [...SENT_FILES, ...templates.changed.map((path) => `:(literal)${path}`)];
   const context = { diff: await readDiff(base, head, sentFiles), baseFiles, exampleTest };
-  const problem = sizeProblem(context.diff, [...baseFiles, testPackage, ...(exampleTest ? [exampleTest] : [])]);
+  const problem = warnAboutSize(context.diff, [...baseFiles, testPackage, ...(exampleTest ? [exampleTest] : [])]);
   if (problem) return { reason: problem };
 
   return {

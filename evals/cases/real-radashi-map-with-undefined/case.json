@@ -1,0 +1,12 @@
+{
+  "claim": "isMapEqual returns false when a key with the value undefined is missing in the other map",
+  "expected": "proven",
+  "why": "Real fix, pull request 499 of Radashi. A missing key and the value undefined looked the same.",
+  "source": {
+    "repository": "https://github.com/radashi-org/radashi",
+    "base": "31b3c9d776e1fdf6a15bc365ee022197fdd50cd7",
+    "head": "c9eba71eda9be1c7b1276be607d78ae0dadc38d4",
+    "tests": "tests",
+    "language": "ts"
+  }
+}

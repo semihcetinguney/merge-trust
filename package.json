@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc",
     "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && npm run build",
+    "test": "tsc -p test && tsx --test \"test/*.test.ts\"",
     "eval:check": "tsx --env-file-if-exists=.env src/evals/check-cases.ts",
     "eval": "tsx --env-file=.env src/evals/run-evals.ts"
   },

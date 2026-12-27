@@ -1,0 +1,12 @@
+{
+  "claim": "IsChildChainOf returns false for a property whose name only starts with the name of the parent, such as AddressLine and Address",
+  "expected": "proven",
+  "why": "Real fix, commit ef4933f of FluentValidation. It compared the two paths as text.",
+  "source": {
+    "repository": "https://github.com/FluentValidation/FluentValidation",
+    "base": "57061a26d18bc278d09168aebfc4f46126268344",
+    "head": "ef4933f197829f8b6689e83ac82159400cd88901",
+    "tests": "src/FluentValidation.Tests",
+    "language": "cs"
+  }
+}

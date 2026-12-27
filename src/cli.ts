@@ -16,7 +16,7 @@ import { readPullRequest, withPullRequest } from "./pull-request.js";
 import { installPython, preparePython } from "./python.js";
 import { collectPythonContext, type PythonContext } from "./python-context.js";
 import { formatNewTest, formatReport } from "./report.js";
-import { testClaim, type TrySteps } from "./retry.js";
+import { NOT_THE_SAME, PROOF_RUNS, staysTheSame, testClaim, type TrySteps } from "./retry.js";
 import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
 import { requireDocker, withSandboxes } from "./sandbox.js";
 import {
@@ -35,7 +35,7 @@ import { FRAMEWORK_NAMES, prepareTypeScript } from "./typescript.js";
 import { collectTypeScriptContext, type TypeScriptContext } from "./typescript-context.js";
 import { applyReview, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
 import { localWorkspace, type Workspace } from "./workspace.js";
-import { withWorktrees, type Checkout } from "./worktrees.js";
+import { countUncommitted, findStart, withWorktrees, type Checkout } from "./worktrees.js";
 
 interface CheckOptions {
   pr?: string;
@@ -85,7 +85,7 @@ program
     ]),
   )
   .option("--repo <path>", "folder of the Git repository to check")
-  .option("--base <ref>", "old code: a commit, branch or tag from before the change")
+  .option("--base <ref>", "old code: a commit, branch or tag; the change is compared with the point where it branched off from this")
   .option("--head <ref>", "new code: a commit, branch or tag with the change", "HEAD")
   .option("--claim <text>", "what the change is supposed to do (default with --pr: the title of the pull request)")
   .option("--timeout <seconds>", "time limit for building each version, and for each run of the new test", parseSeconds, 600)
@@ -127,6 +127,8 @@ program
         throw new Error(`Missing ${missing.map((name) => `--${name}`).join(", ")}. Give --repo, --base and --claim, or a link with --pr.`);
       }
     }
+
+    if (options.claim?.trim() === "") throw new Error("--claim is empty. Say what the change is supposed to do.");
 
     // Checked first, so a missing key or a wrong model is not noticed only after the builds.
     const writer = options.testFile && !options.sideEffects ? undefined : await chooseWriter(options);
@@ -173,7 +175,15 @@ program
 
       let lastRun: { test: NewTest; baseFailure: string } | undefined;
 
-      const runOnBoth = async (test: NewTest, runName: string) => {
+      const runOnBoth = async (test: NewTest, name: string, runNumber: number) => {
+        const runName = `${name}-run-${runNumber}`;
+        if (runNumber > 1) {
+          console.log(`Running it again, to see if the result stays the same (${runNumber} of ${PROOF_RUNS})...`);
+          const onBase = await runNewTest(base, testProject, test, runName, options.timeout);
+          const onHead = await runNewTest(head, testProject, test, runName, options.timeout);
+          console.log(`  base ${onBase.result}, head ${onHead.result}`);
+          return { base: onBase, head: onHead };
+        }
         console.log();
         console.log("Running the new test on base...");
         const onBase = await runNewTest(base, testProject, test, runName, options.timeout);
@@ -181,14 +191,16 @@ program
         const onHead = await runNewTest(head, testProject, test, runName, options.timeout);
         console.log();
         console.log(formatNewTest(newTestName(test), onBase, onHead));
-        return { onBase, onHead };
+        return { base: onBase, head: onHead };
       };
 
-      const run: TrySteps["run"] = async (tryNumber, test) => {
-        const { onBase, onHead } = await runOnBoth(test, String(tryNumber));
-        lastRun = { test, baseFailure: onBase.details };
-        Object.assign(result.tries.at(-1)!, { base: onBase.result, head: onHead.result });
-        return { base: onBase, head: onHead };
+      const run: TrySteps["run"] = async (tryNumber, test, runNumber) => {
+        const both = await runOnBoth(test, String(tryNumber), runNumber);
+        if (runNumber === 1) {
+          lastRun = { test, baseFailure: both.base.details };
+          Object.assign(result.tries.at(-1)!, { base: both.base.result, head: both.head.result });
+        }
+        return both;
       };
 
       // Only a test that looks like proof is reviewed. Any other verdict stands without a review.
@@ -251,10 +263,14 @@ program
               search.tries.push({ behaviour, test, outcome: "no answer", reason: unusable });
               continue;
             }
-            const { onBase, onHead } = await runOnBoth(test, `side-effect-${i + 1}`);
-            const item: SideEffectTry = { behaviour, test, base: onBase.result, head: onHead.result, ...judgeSideEffect(onBase, onHead) };
+            const name = `side-effect-${i + 1}`;
+            const both = await runOnBoth(test, name, 1);
+            const item: SideEffectTry = { behaviour, test, base: both.base.result, head: both.head.result, ...judgeSideEffect(both.base, both.head) };
+            if (item.outcome === "found" && !(await staysTheSame(both, (runNumber) => runOnBoth(test, name, runNumber)))) {
+              Object.assign(item, { outcome: "no answer", reason: NOT_THE_SAME });
+            }
             search.tries.push(item);
-            if (item.outcome === "found" && reviewer) await reviewFound(item, onHead.details);
+            if (item.outcome === "found" && reviewer) await reviewFound(item, both.head.details);
           }
         } catch (error) {
           search.problem = (error as Error).message;
@@ -373,6 +389,8 @@ program
       if (python && "reason" in python) return couldNotTest(`No test was written: ${python.reason}`);
       if (typescript && "reason" in typescript) return couldNotTest(`No test was written: ${typescript.reason}`);
       const csharp = python || typescript ? undefined : await collectContext(repo, base, head, options.testProject);
+      // Known before the build, so there is no need to wait for it.
+      if (csharp && "reason" in csharp) return couldNotTest(`No test was written: ${csharp.reason}`);
 
       const check = (baseSpace: Workspace, headSpace: Workspace) =>
         checkClaim(baseSpace, headSpace, () =>
@@ -386,6 +404,7 @@ program
     });
 
     let verdict: Verdict | undefined;
+    let uncommitted = 0;
     try {
       if (pullRequest) {
         console.log(`PR:    ${pullRequest.repository}#${pullRequest.number} by ${pullRequest.author}`);
@@ -396,7 +415,12 @@ program
       } else {
         const repo = await findRepoRoot(options.repo!);
         console.log(`Repo:  ${repo}`);
-        verdict = await checkVersions(repo, { base: options.base!, head: options.head });
+        uncommitted = await countUncommitted(repo, options.head);
+        if (uncommitted > 0) console.log(uncommittedWarning(uncommitted));
+        const start = await findStart(repo, { base: options.base!, head: options.head });
+        if (start.baseMovedOn) console.log(`Note:  "${options.base}" has newer commits. The change is compared with the point where it branched off.`);
+        if (!sandboxed) console.log("This runs the code directly on your computer, where it can read your files and API keys. For code you do not trust, add --sandbox.");
+        verdict = await checkVersions(repo, { base: start.sha, head: options.head });
       }
       result.verdict = verdict;
     } catch (error) {
@@ -412,6 +436,7 @@ program
       console.log();
       console.log(formatVerdict(verdict));
       if (result.sideEffects) console.log(formatSideEffects(result.sideEffects));
+      if (uncommitted > 0) console.log(uncommittedWarning(uncommitted));
       process.exitCode = EXIT_CODES[verdict.result];
     }
   });
@@ -461,7 +486,7 @@ async function prepareCSharpCheck(
   claim: string,
   base: Workspace,
   head: Workspace,
-  collected: ContextResult,
+  collected: Exclude<ContextResult, { reason: string }>,
   timeout: number,
 ): Promise<PreparedCheck | Verdict> {
   const [baseBuild, headBuild] = await onBoth(base, head, (workspace) => {
@@ -482,9 +507,6 @@ async function prepareCSharpCheck(
     }
     const hint = base.goOffline ? " The sandbox runs Linux and has no logins, so projects for Windows only or with private packages do not build there." : "";
     return couldNotTest(`Base and head must both build first.${hint}`);
-  }
-  if ("reason" in collected) {
-    return couldNotTest(`No test was written: ${collected.reason}`);
   }
 
   let testProject: TestProject;
@@ -580,6 +602,11 @@ async function preparePythonCheck(
 async function onBoth<T>(base: Workspace, head: Workspace, work: (workspace: Workspace) => Promise<T>): Promise<[T, T]> {
   if (base.goOffline) return Promise.all([work(base), work(head)]);
   return [await work(base), await work(head)];
+}
+
+// Shown at the start, and again next to the verdict, where it is not missed.
+function uncommittedWarning(files: number): string {
+  return `Warning: ${files} ${files === 1 ? "file has" : "files have"} changes that are not committed. MergeTrust only checks commits, so those changes are not part of this check.`;
 }
 
 async function describe(checkout: Checkout): Promise<void> {
