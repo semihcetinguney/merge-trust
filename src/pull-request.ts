@@ -2,6 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { visibleText } from "./claims.js";
 import { git } from "./git.js";
 import { removeFolder } from "./remove-folder.js";
 
@@ -10,11 +11,21 @@ export interface PullRequest {
   number: number;
   title: string;
   author: string;
+  description: string; // what the author wrote, without hidden comments; can be empty
   baseSha: string; // a commit on the target branch, not yet the point where the pull request branched off
   headSha: string; // the last commit of the pull request
 }
 
 const API_TIMEOUT_MS = 30_000;
+
+// An issue that the pull request says it fixes.
+export interface Issue {
+  number: number;
+  title: string;
+  description: string;
+}
+
+const MAX_ISSUES = 3;
 
 // The environment variable with the user's token. It has a name of its own, because other tools use GITHUB_TOKEN,
 // and MergeTrust keeps this variable away from the code that it builds and tests.
@@ -31,9 +42,16 @@ const commitHash = z.string().regex(/^[0-9a-f]{40,64}$/);
 // The few fields we use from GitHub's answer.
 const ApiAnswer = z.object({
   title: z.string(),
+  body: z.string().nullish(),
   user: z.object({ login: z.string() }).nullable(), // null when the account was deleted
   base: z.object({ sha: commitHash }),
   head: z.object({ sha: commitHash }),
+});
+
+const IssueAnswer = z.object({
+  title: z.string(),
+  body: z.string().nullish(),
+  pull_request: z.unknown().optional(), // GitHub also gives pull requests here
 });
 
 // Accepts the address of any page of a pull request, such as .../pull/12 or .../pull/12/files.
@@ -53,10 +71,7 @@ export async function readPullRequest(url: string): Promise<PullRequest> {
 
   let response: Response;
   try {
-    response = await fetch(`https://api.github.com/repos/${repository}/pulls/${number}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "mergetrust", ...(token && { Authorization: `Bearer ${token}` }) },
-      signal: AbortSignal.timeout(API_TIMEOUT_MS),
-    });
+    response = await askGitHub(`${repository}/pulls/${number}`);
   } catch (error) {
     throw new Error(`Could not reach GitHub to read ${name}: ${(error as Error).message}`);
   }
@@ -82,8 +97,51 @@ export async function readPullRequest(url: string): Promise<PullRequest> {
 
   const answer = ApiAnswer.safeParse(await response.json());
   if (!answer.success) throw new Error(`GitHub's answer for ${name} was not in the expected form.`);
-  const { title, user, base, head } = answer.data;
-  return { repository, number, title, author: user?.login ?? "unknown", baseSha: base.sha, headSha: head.sha };
+  const { title, body, user, base, head } = answer.data;
+  return { repository, number, title, author: user?.login ?? "unknown", description: visibleText(body ?? ""), baseSha: base.sha, headSha: head.sha };
+}
+
+function askGitHub(path: string): Promise<Response> {
+  const token = githubToken();
+  return fetch(`https://api.github.com/repos/${path}`, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "mergetrust", ...(token && { Authorization: `Bearer ${token}` }) },
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+}
+
+// The issues that GitHub closes together with the pull request: https://docs.github.com/en/issues/tracking-your-work-with-issues/linking-a-pull-request-to-an-issue
+// Only issues of the same repository. Otherwise a stranger could write a link to a private repository of the user,
+// and the user's token would then fetch that issue for the AI.
+export function linkedIssues(text: string, repository: string): number[] {
+  const pattern = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/issues\/|([\w-]+\/[\w.-]+)?#)([1-9]\d*)\b/gi;
+  const numbers = [...text.matchAll(pattern)]
+    .filter(([, inLink, inName]) => (inLink ?? inName ?? repository).toLowerCase() === repository.toLowerCase())
+    .map((match) => Number(match[3]));
+  return [...new Set(numbers)].slice(0, MAX_ISSUES);
+}
+
+// Reads the linked issues. The check can go on without one, so a problem is only a warning.
+export async function readIssues({ repository, title, description }: PullRequest, warn: (message: string) => void): Promise<Issue[]> {
+  const issues: Issue[] = [];
+  for (const number of linkedIssues(`${title}\n${description}`, repository)) {
+    try {
+      const response = await askGitHub(`${repository}/issues/${number}`);
+      if (!response.ok) throw new Error(`GitHub answered with status ${response.status}`);
+      const issue = IssueAnswer.parse(await response.json());
+      if (issue.pull_request === undefined) issues.push({ number, title: issue.title, description: visibleText(issue.body ?? "") });
+    } catch (error) {
+      warn(`Warning: issue #${number} could not be read, so it is not used: ${(error as Error).message}`);
+    }
+  }
+  return issues;
+}
+
+// The description and the issues as one text, for --description and for the AI.
+export function describePullRequest({ description }: PullRequest, issues: Issue[]): string {
+  return [description, ...issues.map((issue) => `Linked issue #${issue.number}: ${issue.title}\n\n${issue.description}`)]
+    .map((part) => part.trim())
+    .filter((part) => part !== "")
+    .join("\n\n");
 }
 
 // Lets git use the token for GitHub only. Given as environment variables, because arguments are visible to

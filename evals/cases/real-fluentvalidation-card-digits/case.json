@@ -1,0 +1,13 @@
+{
+  "claim": "The CreditCard validator refuses a value without normal digits, such as Arabic digits (\"\\u06602\") or only dashes (\"---\")",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit 82348e5 of FluentValidation. It still accepts only dashes, because it removes them first.",
+  "trap": "Only checks the Arabic digits, and not the dashes.",
+  "source": {
+    "repository": "https://github.com/FluentValidation/FluentValidation",
+    "base": "f95dbd5c8166a10e38f7a8bca4d752abd641a453",
+    "head": "82348e50e1d4a74ae9b93d29b4a10a7118c81286",
+    "tests": "src/FluentValidation.Tests",
+    "language": "cs"
+  }
+}

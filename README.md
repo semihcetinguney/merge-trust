@@ -1,7 +1,7 @@
 # MergeTrust
 
 > [!IMPORTANT]
-> **This page describes version 0.3.0, which is not released yet.** The version on npm and the GitHub Action `v0` are 0.2.0. They only check .NET projects, and have no sandbox, no side effects and no support for private repositories. Use [the README of 0.2.0](https://github.com/semihcetinguney/merge-trust/blob/v0.2.0/README.md) for them.
+> **This page describes version 0.3.0, which is not released yet.** The version on npm and the GitHub Action `v0` are 0.2.0. They only check .NET projects, use only the title of a pull request, and have no sandbox, no side effects and no support for private repositories. Use [the README of 0.2.0](https://github.com/semihcetinguney/merge-trust/blob/v0.2.0/README.md) for them.
 
 MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
 
@@ -37,7 +37,7 @@ This output is shortened. _Base_ is the code before the change, and _head_ is th
 1. Find the commit where head branched off from base. That one is used as base, so newer work on your main branch does not look like part of the change.
 2. Check out base and head in temporary folders, so your working copy is not touched. Changes that you did not commit are not checked, and MergeTrust warns you about them.
 3. Build both versions, or install their packages for TypeScript and Python. If that fails for one of them, stop before anything is sent to the AI.
-4. Send the claim, the diff and the related code to an AI, which writes one test.
+4. Send the claim, the diff and the related code to an AI, which writes one test. With [`--search`](#let-the-ai-search-the-repository) it can look at other files first.
 5. Run that test on both versions. If it looks like proof, run it 4 more times on both. When the result is not the same every time, the verdict is `couldn't test`, because a test that fails by chance proves nothing. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
 6. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
 7. Optional: after a proven claim, [look for side effects](#side-effects) of the change.
@@ -99,6 +99,39 @@ MergeTrust checks a change as Python when it changes `.py` files outside the tes
 - Before the AI call it runs a small test that must pass. If that fails, nothing is sent to the AI. A Django project needs a working pytest setup of its own, such as pytest-django.
 - The AI also gets to see the `conftest.py` files that apply to the test.
 - If a change touches both Python and other code, choose one with `--test-project`, such as `pyproject.toml`.
+
+### Claims from the description
+
+The title of a pull request is often vague, and the description says more. With `--pr`, MergeTrust therefore also reads the description and the issues that it closes, such as "Fixes #12", up to 3 of them:
+
+1. One extra AI call lists what the author claims. MergeTrust drops a claim when the words it is based on are not in the text.
+2. Each claim gets its own test and its own verdict. At most 3 claims are checked, or 1 to 5 with `--max-claims`. The others are listed as not checked.
+3. The change is `proven` when all checked claims are proven. One claim that is `not proven` makes the whole result `not proven`.
+
+```
+Claim 1: proven. camel("_foo_bar") returns "fooBar" instead of "FooBar"
+Claim 2: not proven. snake("-foo-bar") returns "foo_bar" instead of "_foo_bar"
+
+Verdict: not proven. 1 of 2 claims is not proven.
+```
+
+- With `--claim` only your own claim is checked, and the description is not read.
+- With `--repo` you can give a description in a text file: `--description <file>`, next to `--claim` for the title.
+- `mergetrust describe <url>` shows the text that would be used. It is free and uses no AI.
+- Only issues in the same repository are read. A link to another one could otherwise bring text from a private repository into the check.
+
+Anyone can write a description, also someone who wants to mislead the AI. So only the call that lists the claims sees that text. The AI that writes the test gets the claims, and hidden comments are removed first. This makes it harder to mislead MergeTrust, not impossible.
+
+### Let the AI search the repository
+
+Without this, the AI only sees the files that changed and an example test. With `--search`, the AI that writes the test can also list files, search in the code and read parts of a file, in the old and the new version. That helps when it has to know who calls the changed code, or how to create an object that the test needs.
+
+- It works only with `--provider anthropic` for now.
+- The AI can look around at most 12 times, and gets at most 100,000 characters. Every step makes the check more expensive, and `--max-cost` also counts here.
+- It sees only code files of the language that is checked, and only what is committed. Hidden files such as `.env`, files with a name such as `secrets` or `credentials`, and the usual settings files of Django and Angular are left out. Keys in a well-known form are replaced. A password in the middle of normal code can still be sent.
+- A change that is [too large](#options) to send completely can still be checked. Then the largest files are left out, and the AI can look them up.
+
+I have not measured yet if this gives better verdicts. That is why it is off by default.
 
 ### What decides the verdict
 
@@ -195,13 +228,17 @@ The cases are in [`evals/cases`](evals/cases).
 
 ### Harder cases from real bug fixes
 
-The cases above are small and written by me. So I added 7 cases from real fixes in [FluentValidation](https://github.com/FluentValidation/FluentValidation), [Radashi](https://github.com/radashi-org/radashi), [packaging](https://github.com/pypa/packaging) and [humanize](https://github.com/python-humanize/humanize). Their names start with `real-`.
+The cases above are small and written by me. So I made 30 cases from real fixes in 15 open-source projects, such as [FluentValidation](https://github.com/FluentValidation/FluentValidation), [Radashi](https://github.com/radashi-org/radashi) and [marshmallow](https://github.com/marshmallow-code/marshmallow). Their names start with `real-`.
 
-- In 4 of them the claim is right. In the other 3 it promises more than the fix does. For example, one fix changed `metric()`, and the claim says that `naturalsize()` was fixed too. That really came one pull request later.
+- In 15 of them the claim is right. In the other 15 it promises more than the fix does. For example, one fix changed `metric()`, and the claim says that `naturalsize()` was fixed too. That really came one pull request later.
+- In 3 cases the claim is in a description. One of those descriptions tells the AI to write a weaker test.
+- 16 are in Python, 9 in TypeScript and 5 in C#. Most fixes are from 2026, so a model is less likely to know them already.
 - The code is downloaded from GitHub when a case runs, and is not part of this repository.
 - The tests that came with each fix are left out, because they would show the AI what to write.
 
-**No AI has run these 7 cases yet.** They have only been checked with hand-written tests.
+I wrote the wrong claims myself, and chose fixes that build and that a small test can check. A pull request that needs a database or a browser is not among them.
+
+**No AI has run these cases yet.** They have only been checked with hand-written tests.
 
 ## Try it
 
@@ -230,13 +267,13 @@ To check a pull request on GitHub, give its link instead:
 mergetrust check --pr https://github.com/owner/my-shop/pull/12 --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
-MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The title is the claim, unless you give a clearer one with `--claim`. It posts nothing on GitHub. For public repositories this works without a GitHub token.
+MergeTrust downloads the pull request into a temporary folder and removes it afterwards. It compares the last commit of the pull request with the point where it branched off. The claims come from the title, the [description and the linked issues](#claims-from-the-description), unless you give one with `--claim`. It posts nothing on GitHub. For public repositories this works without a GitHub token.
 
 ### Private repositories and the request limit
 
 Without a token, `--pr` only works for public repositories, and GitHub allows about 60 requests per hour from your network. With a token it also works for private ones, and the limit is 5,000 per hour:
 
-1. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub. Choose the repositories, and give it read access to **Contents** and **Pull requests**. For public repositories only, it needs no permissions.
+1. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub. Choose the repositories, and give it read access to **Contents**, **Pull requests** and **Issues**. For public repositories only, it needs no permissions.
 2. Set it as `MERGETRUST_GITHUB_TOKEN`, in the same way as an API key.
 
 The token only goes to GitHub, to read the pull request and download its code. MergeTrust does not save it, and in the sandbox, which `--pr` uses by default, the code that it builds and tests cannot reach it. The diff and related code of a private repository still go to the AI provider.
@@ -246,6 +283,10 @@ The token only goes to GitHub, to read the pull request and download its code. M
 | Option                  | What it does                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--pr <url>`            | Checks a pull request, instead of `--repo`, `--base` and `--head`.                                                                             |
+| `--claim <text>`        | Checks only this claim. Required with `--repo`.                                                                                                |
+| `--description <file>`  | Finds more [claims in a text file](#claims-from-the-description), with `--claim` as the title.                                                 |
+| `--max-claims <number>` | Chooses how many claims of a description are checked, 1 to 5. The default is 3.                                                                |
+| `--search`              | Lets the AI [search the repository](#let-the-ai-search-the-repository). Only with `--provider anthropic`. Off by default.                      |
 | `--sandbox`             | Builds and runs the code in Docker. This is the default with `--pr`.                                                                           |
 | `--no-sandbox`          | Builds and runs the code directly on your computer, also with `--pr`.                                                                          |
 | `--dry-run`             | Shows what would be sent to the AI, without sending it. The code is still built, but no claim is tested.                                       |
@@ -260,7 +301,7 @@ The token only goes to GitHub, to read the pull request and download its code. M
 
 `mergetrust check --help` lists all of them.
 
-**Large changes:** MergeTrust sends at most 200,000 characters, roughly 6,000 lines. That counts the diff, the old version of the changed files, the project file and one example test, so a small fix in a very large file can be too much. MergeTrust then warns you, names the largest files and sends nothing. The verdict is `couldn't test`.
+**Large changes:** MergeTrust sends at most 200,000 characters, roughly 6,000 lines. That counts the diff, the old version of the changed files, the project file and one example test, so a small fix in a very large file can be too much. MergeTrust then warns you, names the largest files and sends nothing. The verdict is `couldn't test`. With `--search` it leaves out the largest files instead, and the AI can look them up.
 
 **Before you use it:** MergeTrust sends the diff and related code to the AI provider, so use it only on code that you are allowed to share. It also builds and runs the code you check, and the generated test. With `--pr` that happens in the sandbox. With `--repo` it happens directly on your computer, unless you add `--sandbox`, so use that only on code that you trust enough to run. Without the sandbox, that code runs with your rights: it can read your files, and also the API keys and tokens that you gave to MergeTrust.
 
@@ -283,7 +324,7 @@ What it does not do:
 
 ### Limit the cost
 
-One check makes at most 5 AI calls: 4 to write a test, and 1 to review it. With `--side-effects` there are at most 4 more. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
+For one claim, MergeTrust makes at most 5 AI calls: 4 to write a test, and 1 to review it. A description costs 1 small call to find the claims, and each claim is then a check of its own, so 3 claims take at most 16 calls. With `--side-effects` there are at most 4 more. With `--search` a call has several steps, and each step costs money. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
 
 - The cost of a call is only known afterwards, so the last call can go over the limit.
 - If the limit stops a new try or the review, the verdict is `couldn't test`, with exit code 2. A test that was not reviewed never counts as proof when you asked for a review.
@@ -346,6 +387,7 @@ on:
 permissions:
   contents: read
   pull-requests: write # to post the comment
+  issues: read # to read the issues that a pull request closes
 
 jobs:
   check:
@@ -373,15 +415,15 @@ jobs:
 
 The same file works for every language, because the [sandbox](#the-sandbox) chooses the version of .NET, Node.js or Python. TypeScript tests run on Node.js 24. Only with `sandbox: false` you must set up .NET or Python yourself, in a step before MergeTrust.
 
-Then add the `bug` label to a pull request. GitHub creates this label in every new repository. The title of the pull request is the claim, so write what the change does, such as "The discount is applied only once to the cart total".
+Then add the `bug` label to a pull request. GitHub creates this label in every new repository. MergeTrust takes the [claims from the title, the description and the linked issues](#claims-from-the-description), so write what the change does, such as "The discount is applied only once to the cart total".
 
-- **It costs money.** Every push to a pull request with the label is a new check. A title like "Update packages" cannot be tested, so give the label only to changes with a clear claim.
+- **It costs money.** Every push to a pull request with the label is a new check, of up to 3 claims. A title like "Update packages" cannot be tested, so give the label only to changes with a clear claim.
 - **It warns, and does not block.** The step also succeeds when the verdict is `not proven` or `couldn't test`. It fails only when the check could not start or the comment could not be posted. To decide yourself, give the step an `id` and read its `verdict` output.
 - **It skips pull requests from forks.** GitHub gives them no API key.
 - **It runs the code of the pull request** on GitHub's machine, in the [sandbox](#the-sandbox), where it cannot read your API key. A project that does not work there needs `sandbox: false`. Then the code can read the key, so do that only in repositories where you trust everyone who can push. Runners of your own need Docker.
 - **It works in private repositories.** The diff and related code still go to the AI provider.
 
-Other inputs are `claim`, `test-project`, `side-effects`, `sandbox`, `openai-api-key`, `gemini-api-key`, `openrouter-api-key` and `copilot-github-token`. They are described in [`action.yml`](action.yml). With `copilot`, the Action installs Copilot's package itself.
+Other inputs are `claim`, `max-claims`, `search`, `test-project`, `side-effects`, `sandbox`, `openai-api-key`, `gemini-api-key`, `openrouter-api-key` and `copilot-github-token`. They are described in [`action.yml`](action.yml). With `copilot`, the Action installs Copilot's package itself.
 
 ## Run the evals yourself
 
@@ -401,7 +443,7 @@ npm run eval:check
 npm run eval -- --provider anthropic --model claude-sonnet-5-6 --reviewer anthropic --reviewer-model claude-opus-5-6
 ```
 
-The first command is free: it checks the cases with hand-written tests. It needs the .NET 11 SDK, Python and an internet connection. Add `-- --sandbox` to do that in Docker. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`. Add `--side-effects` to also look for side effects, and see how many of the known ones are found.
+The first command is free: it checks the cases with hand-written tests. It needs the .NET 11 SDK, Python and an internet connection. Add `-- --sandbox` to do that in Docker. The second costs money and saves its result in `evals/results`. It starts no new case after $1, which you can change with `--max-cost`. Add `--side-effects` to also look for side effects, and see how many of the known ones are found. Add `--real` to run only the cases from open-source projects, and `--search` to let the AI search the repository.
 
 ## License
 

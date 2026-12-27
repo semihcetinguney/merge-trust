@@ -1,0 +1,12 @@
+{
+  "claim": "P.array(P.string) no longer matches an array with empty slots, such as [\"a\", , \"b\"]",
+  "expected": "proven",
+  "why": "Real fix, commit 9734e00 of ts-pattern. every() skips empty slots, so they were never checked.",
+  "source": {
+    "repository": "https://github.com/gvergnaud/ts-pattern",
+    "base": "a3fce987fee2ed358007d1ab99e38d1b0a839ad7",
+    "head": "9734e001e06a6164b9257ce21f450565c9695141",
+    "tests": "tests",
+    "language": "ts"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "claim": "When the timer of a TTLCache goes backwards, an expired item no longer stays in the cache behind an item that was set earlier",
+  "expected": "proven",
+  "why": "Real fix, commit ec33a65 of cachetools. expire() stops at the first item that has not expired yet.",
+  "source": {
+    "repository": "https://github.com/tkem/cachetools",
+    "base": "f281fbf9b3d403586327ef559dba546b114bda2d",
+    "head": "ec33a65abac52f1e04a3946274b3ccbfcd819f0b",
+    "tests": "tests",
+    "language": "py"
+  }
+}

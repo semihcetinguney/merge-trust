@@ -1,0 +1,12 @@
+{
+  "claim": "set replaces a text or number in the middle of the path with an object, so set({ a: \"x\" }, \"a.b\", 1) gives { a: { b: 1 } }",
+  "expected": "proven",
+  "why": "Real fix, commit bf11e94 of radashi. It tried to put a property on the text.",
+  "source": {
+    "repository": "https://github.com/radashi-org/radashi",
+    "base": "da84f8e1b7e8e45154424ce875cf469381cc9615",
+    "head": "bf11e945fea461baeacff06da55688fddccac70c",
+    "tests": "tests",
+    "language": "ts"
+  }
+}

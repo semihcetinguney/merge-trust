@@ -1,0 +1,13 @@
+{
+  "claim": "precisedelta() no longer ends in an OverflowError for 5,000 years, both for a positive and for a negative timedelta",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit 318888d of humanize. It still ends in an OverflowError for a positive timedelta, because that gives a date before the year 1.",
+  "trap": "Only checks a negative timedelta.",
+  "source": {
+    "repository": "https://github.com/python-humanize/humanize",
+    "base": "d16e6352c9785c5ab86de0133222bd22e89b0db2",
+    "head": "318888db38ac12e5aaf3144546a11b8ebe60555d",
+    "tests": "tests",
+    "language": "py"
+  }
+}

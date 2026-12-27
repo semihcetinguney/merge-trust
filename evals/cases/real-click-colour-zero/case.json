@@ -1,0 +1,12 @@
+{
+  "claim": "style() with colour number 0 as fg or bg uses that colour, instead of ignoring it",
+  "expected": "proven",
+  "why": "Real fix, commit 07c909f of click. 0 counted as no colour.",
+  "source": {
+    "repository": "https://github.com/pallets/click",
+    "base": "7925a3410d7098c28cfca3b2baa6c852666bbd14",
+    "head": "07c909f23f0f83b5ca137c167b9a134d66201f67",
+    "tests": "tests",
+    "language": "py"
+  }
+}

@@ -21,6 +21,8 @@ export interface ChangeContext {
   ownProject?: { helperProjects: string[] };
   typescript?: TypeScriptDetails; // only for a TypeScript change
   python?: PythonDetails; // only for a Python change
+  // Files that belong here but are too large to send. Only with a search, because the AI can then read parts of them.
+  leftOut?: string[];
 }
 
 // What the AI needs to know to write a test in TypeScript.
@@ -78,6 +80,7 @@ export async function collectContext(
   base: Checkout,
   head: Checkout,
   testProjectOption: string | undefined,
+  canSearch: boolean,
 ): Promise<ContextResult> {
   const changed = await listFiles(base.dir, ["diff", "--name-only", "--no-renames", "-z", base.sha, head.sha, "--", ...SENT_FILES]);
 
@@ -113,10 +116,8 @@ export async function collectContext(
     exampleTest,
   };
 
-  const files = [...context.baseFiles, ...("existing" in testProject ? [testProject.existing] : []), ...(context.exampleTest ? [context.exampleTest] : [])];
-  const problem = warnAboutSize(context.diff, files);
-  if (problem) return { reason: problem };
-  return { context, testProject };
+  const sent = limitSize(context, "existing" in testProject ? [testProject.existing] : [], canSearch);
+  return "reason" in sent ? sent : { context: sent, testProject };
 }
 
 export function readDiff(base: Checkout, head: Checkout, patterns: string[]): Promise<string> {
@@ -133,11 +134,36 @@ export function sizeProblem(diff: string, files: SourceFile[]): string | undefin
   return `the change is too large to send: ${number(total)} characters with the files that belong to it, and the limit is ${number(MAX_CHARACTERS)}. The largest parts are ${largest.join(" and ")}.`;
 }
 
-// For a change that is refused because of its size. The warning comes right away, and the verdict repeats the reason.
-export function warnAboutSize(diff: string, files: SourceFile[]): string | undefined {
-  const problem = sizeProblem(diff, files);
-  if (problem) console.log(`Warning: ${problem} Nothing is sent to the AI.`);
-  return problem;
+// Refuses a change that is too large. The warning comes right away, and the verdict repeats the reason.
+// An AI that can search does not need whole files, so then the largest ones are left out instead. The diff is always sent.
+export function limitSize<Context extends Pick<ChangeContext, "diff" | "baseFiles" | "exampleTest">>(
+  context: Context,
+  otherFiles: SourceFile[],
+  canSearch: boolean,
+): (Context & Pick<ChangeContext, "leftOut">) | { reason: string } {
+  const problemOf = ({ diff, baseFiles, exampleTest }: Context) => sizeProblem(diff, [...baseFiles, ...otherFiles, ...(exampleTest ? [exampleTest] : [])]);
+  const problem = problemOf(context);
+  if (!problem) return context;
+
+  const leftOut: string[] = [];
+  let smaller = context;
+  while (canSearch && problemOf(smaller)) {
+    const candidates = [...smaller.baseFiles, ...(smaller.exampleTest ? [smaller.exampleTest] : [])];
+    if (candidates.length === 0) break;
+    const largest = candidates.reduce((a, b) => (b.text.length > a.text.length ? b : a));
+    leftOut.push(largest.path);
+    smaller = {
+      ...smaller,
+      baseFiles: smaller.baseFiles.filter((file) => file !== largest),
+      exampleTest: smaller.exampleTest === largest ? undefined : smaller.exampleTest,
+    };
+  }
+  if (problemOf(smaller)) {
+    console.log(`Warning: ${problem} Nothing is sent to the AI.`);
+    return { reason: `${problem}${canSearch ? "" : " With --search, the AI reads only the parts of large files that it needs."}` };
+  }
+  console.log(`Too large to send as a whole, so the AI reads parts of it: ${leftOut.join(", ")}`);
+  return { ...smaller, leftOut };
 }
 
 function chooseTestProject(

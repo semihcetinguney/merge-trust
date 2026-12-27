@@ -14,9 +14,11 @@ const CASES_DIR = join(EVALS_DIR, "cases");
 
 const COMMIT = z.string().regex(/^[0-9a-f]{40}$/);
 
-// The content of a case.json. Only the claim is ever sent to the AI.
+// The content of a case.json. Only the claim and the description are ever sent to the AI.
 const CaseInfo = z.strictObject({
   claim: z.string(),
+  // The rest of what the author wrote. Then the claim is only the title, and the AI must find the claims itself.
+  description: z.string().optional(),
   expected: z.enum(["proven", "not proven", "couldn't test"]), // the right verdict
   why: z.string(), // why that is the right verdict
   trap: z.string().optional(), // what is wrong with trap.cs, or trap.ts, trap.tsx or trap.py
@@ -50,14 +52,17 @@ export interface EvalCase extends z.infer<typeof CaseInfo> {
   sideEffectFile: string | undefined; // a test for what the fix broke
 }
 
-// Reads all cases, or only those with the given names.
-export async function loadCases(names: string[]): Promise<EvalCase[]> {
+// Reads all cases, or only those with the given names. `onlyReal`: only bug fixes from open-source projects.
+export async function loadCases(names: string[], onlyReal = false): Promise<EvalCase[]> {
   const folders = (await readdir(CASES_DIR, { withFileTypes: true })).filter((f) => f.isDirectory()).map((f) => f.name);
   const unknown = names.find((name) => !folders.includes(name));
   if (unknown !== undefined) {
     throw new Error(`There is no case called "${unknown}". Choose from:\n${folders.map((f) => `  ${f}`).join("\n")}`);
   }
-  return Promise.all((names.length > 0 ? names : folders).map(loadCase));
+  const cases = await Promise.all((names.length > 0 ? names : folders).map(loadCase));
+  const chosen = onlyReal ? cases.filter((evalCase) => evalCase.source) : cases;
+  if (chosen.length === 0) throw new Error("None of these cases is from an open-source project.");
+  return chosen;
 }
 
 async function loadCase(name: string): Promise<EvalCase> {

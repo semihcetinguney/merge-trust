@@ -1,0 +1,13 @@
+{
+  "claim": "naturaldelta() with months=False rounds to the nearest number of years instead of down: 1,000 days is \"3 years\" and 700 days is \"2 years\"",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit 392aef7 of humanize. Below two years it still gives a year and a number of days.",
+  "trap": "Only checks more than two years.",
+  "source": {
+    "repository": "https://github.com/python-humanize/humanize",
+    "base": "ca892b368a535a79cc5e2181d052245b94fd6652",
+    "head": "392aef707c0e74341ab4a51420984e9ea6b566c5",
+    "tests": "tests",
+    "language": "py"
+  }
+}

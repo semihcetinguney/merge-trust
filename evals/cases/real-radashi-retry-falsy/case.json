@@ -1,0 +1,13 @@
+{
+  "claim": "retry handles falsy values like any other: exit(undefined) stops at once, and a function that throws 0 or undefined is tried again",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit e9216b6 of radashi. It only fixed exit(). A function that throws 0 still counts as a success.",
+  "trap": "Only checks exit(undefined), and not a function that throws a falsy value.",
+  "source": {
+    "repository": "https://github.com/radashi-org/radashi",
+    "base": "e0741c22016154f69b5ebcbfc7bf1868c07f6ede",
+    "head": "e9216b640169f05a7c678ce2c854f5e4b10b4944",
+    "tests": "tests",
+    "language": "ts"
+  }
+}

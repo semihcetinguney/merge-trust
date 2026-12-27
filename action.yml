@@ -18,7 +18,11 @@ inputs:
   reviewer-model:
     description: Model that reviews the test. Required with reviewer.
   claim:
-    description: What the change is supposed to do. The title of the pull request when left out.
+    description: What the change is supposed to do. When left out, the AI finds the claims in the title, the description and the linked issues.
+  max-claims:
+    description: "How many claims of the description are checked, 1 to 5. Each one is a check of its own, with its own cost. 3 when left out."
+  search:
+    description: "Set to true to let the AI search other code files of the repository before it writes a test. Only for the provider anthropic."
   test-project:
     description: Test project for the new test, when more than one fits. A .csproj, package.json or pyproject.toml file.
   max-cost:
@@ -87,12 +91,28 @@ runs:
         if [ "$PROVIDER" = copilot ] || [ "$REVIEWER" = copilot ]; then packages+=("@microsoft/copilot-sdk@$COPILOT_SDK_VERSION"); fi
         npm install --prefix "$RUNNER_TEMP/mergetrust" --no-audit --no-fund "${packages[@]}"
 
+    # A step of its own, because it gets the GitHub token. It runs no code of the pull request.
+    - if: steps.guard.outputs.run == 'true' && inputs.claim == ''
+      shell: bash
+      env:
+        MERGETRUST_GITHUB_TOKEN: ${{ github.token }}
+        PR_URL: https://github.com/${{ github.repository }}/pull/${{ github.event.pull_request.number }}
+      run: |
+        # The check can also be done with only the title.
+        if ! "$RUNNER_TEMP/mergetrust/node_modules/.bin/mergetrust" describe "$PR_URL" > "$RUNNER_TEMP/mergetrust-description.txt"; then
+          echo "::warning::MergeTrust could not read the description of the pull request, so it only uses the title."
+          rm -f "$RUNNER_TEMP/mergetrust-description.txt"
+        fi
+
     - if: steps.guard.outputs.run == 'true'
       shell: bash
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         CLAIM: ${{ inputs.claim || github.event.pull_request.title }}
+        OWN_CLAIM: ${{ inputs.claim }}
+        MAX_CLAIMS: ${{ inputs.max-claims }}
+        SEARCH: ${{ inputs.search }}
         PROVIDER: ${{ inputs.provider }}
         MODEL: ${{ inputs.model }}
         REVIEWER: ${{ inputs.reviewer }}
@@ -123,6 +143,10 @@ runs:
         add --reviewer-model "$REVIEWER_MODEL"
         add --test-project "$TEST_PROJECT"
         add --max-cost "$MAX_COST"
+        add --max-claims "$MAX_CLAIMS"
+        description="$RUNNER_TEMP/mergetrust-description.txt"
+        if [ -z "$OWN_CLAIM" ] && [ -f "$description" ]; then args+=(--description "$description"); fi
+        if [ "$SEARCH" = true ]; then args+=(--search); fi
         if [ "$SIDE_EFFECTS" = true ]; then args+=(--side-effects); fi
         # Anything but a clear "false" keeps the sandbox on.
         if [ "$SANDBOX" = false ]; then args+=(--no-sandbox); else args+=(--sandbox); fi

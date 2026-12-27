@@ -1,0 +1,12 @@
+{
+  "claim": "Two Maps whose keys are different objects no longer give the same text in serialize()",
+  "expected": "proven",
+  "why": "Real fix, commit 3b225de of ohash. Every object key became \"[object Object]\".",
+  "source": {
+    "repository": "https://github.com/unjs/ohash",
+    "base": "6968b45c63d12f5c268e638a775aadb23a330279",
+    "head": "3b225de3d991e74e3e34abff10431d96db72481a",
+    "tests": "test",
+    "language": "ts"
+  }
+}

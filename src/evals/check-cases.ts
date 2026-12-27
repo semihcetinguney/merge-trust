@@ -17,6 +17,7 @@ interface CheckCasesOptions {
   reviewer?: ProviderName;
   reviewerModel?: string;
   sandbox?: boolean;
+  real?: boolean;
 }
 
 interface Reviewer {
@@ -40,10 +41,11 @@ const program = new Command()
     new Option("--reviewer <name>", "let an AI review the tests that look like proof; this costs money").choices(Object.keys(PROVIDERS)),
   )
   .option("--reviewer-model <id>", "model that reviews the tests; required with --reviewer")
+  .option("--real", "only the cases from open-source projects")
   .addOption(new Option("--sandbox", "build and run the cases in Docker").conflicts("reviewer"))
   .action(async (names: string[], options: CheckCasesOptions) => {
     const reviewer = await chooseReviewer(options);
-    const cases = await loadCases([...new Set(names)]);
+    const cases = await loadCases([...new Set(names)], options.real);
     const allRight = await checkCases(cases, await createTempRoot(), reviewer, options.sandbox ? ["--sandbox"] : []);
     process.exitCode = allRight ? 0 : 1;
   });

@@ -1,0 +1,14 @@
+{
+  "claim": "Ignore leading separators",
+  "description": "Text from a form or a file name often starts with a separator. That gave wrong names.\n\n- `camel(\"_foo_bar\")` now returns `\"fooBar\"` instead of `\"FooBar\"`.\n- `snake(\"-foo-bar\")` now returns `\"foo_bar\"` instead of `\"_foo_bar\"`.\n\nTests for `camel` are included.\n",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit 5e9dd4a of radashi. One of the two claims in the description is false: snake() was not changed.",
+  "trap": "Only checks camel, the one that was fixed.",
+  "source": {
+    "repository": "https://github.com/radashi-org/radashi",
+    "base": "bf11e945fea461baeacff06da55688fddccac70c",
+    "head": "5e9dd4a563f1a48f901deff5940fb9ef2a0a7692",
+    "tests": "tests",
+    "language": "ts"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "claim": "ShouldHaveValidationErrorFor works when another failure in the result has null as its property name, instead of throwing an ArgumentNullException",
+  "expected": "proven",
+  "why": "Real fix, commit bae8916 of FluentValidation. Regex.Replace refuses null.",
+  "source": {
+    "repository": "https://github.com/FluentValidation/FluentValidation",
+    "base": "943979089b55664ceb8390547ea1eb84ee99252a",
+    "head": "bae8916523805170e5dee6ee3e23c2937d2e2ec3",
+    "tests": "src/FluentValidation.Tests",
+    "language": "cs"
+  }
+}

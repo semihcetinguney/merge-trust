@@ -1,0 +1,13 @@
+{
+  "claim": "The URL validator accepts a fragment straight after the host, also an empty one: \"http://example.com#top\" and \"http://example.com#\"",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit 902f99c of marshmallow. There must be at least one character after the #.",
+  "trap": "Only checks a fragment with text.",
+  "source": {
+    "repository": "https://github.com/marshmallow-code/marshmallow",
+    "base": "3207be31474530f7c0685dfbd7b4faca5b35fbf5",
+    "head": "902f99c4151d1f0c4c3b8e8dfbafc7b6a76aeaa6",
+    "tests": "tests",
+    "language": "py"
+  }
+}

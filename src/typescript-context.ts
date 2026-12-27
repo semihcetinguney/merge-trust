@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, warnAboutSize, type ChangeContext, type SourceFile, type UiLibrary } from "./context.js";
+import { folderOf, listFiles, limitSize, optionPath, readDiff, readSource, samePath, sharedFolders, type ChangeContext, type SourceFile, type UiLibrary } from "./context.js";
 import type { Checkout } from "./worktrees.js";
 
 export type Framework = "vitest" | "jest";
@@ -38,6 +38,7 @@ export async function collectTypeScriptContext(
   base: Checkout,
   head: Checkout,
   testProjectOption: string | undefined,
+  canSearch: boolean,
 ): Promise<TypeScriptContext | undefined> {
   const changedFiles = (patterns: string[]) =>
     listFiles(base.dir, ["diff", "--name-only", "--no-renames", "-z", base.sha, head.sha, "--", ...patterns]);
@@ -63,7 +64,7 @@ export async function collectTypeScriptContext(
     return csharpProjects.length > 0 ? undefined : { reason: "the change touches no C#, TypeScript or Python code." };
   }
 
-  const result = await collect(base, head, packages, changed, templates, chosen);
+  const result = await collect(base, head, packages, changed, templates, chosen, canSearch);
   if (!chosen && (await changedFiles(["*.cs", "*.csproj"])).length > 0) {
     // Without a way to test the TypeScript side, only the C# side is left.
     if ("reason" in result) return undefined;
@@ -81,6 +82,7 @@ async function collect(
   changed: string[],
   templates: Templates,
   chosen: Package | undefined,
+  canSearch: boolean,
 ): Promise<TypeScriptContext> {
   const code = changed.filter((path) => !isTestFile(path) && !isDeclaration(path));
   if (code.length === 0) return { reason: "the change touches no TypeScript code outside the tests." };
@@ -116,9 +118,8 @@ async function collect(
   for (const path of templates.unchanged) baseFiles.push(await readSource(base.dir, path));
 
   const sentFiles = [...SENT_FILES, ...templates.changed.map((path) => `:(literal)${path}`)];
-  const context = { diff: await readDiff(base, head, sentFiles), baseFiles, exampleTest };
-  const problem = warnAboutSize(context.diff, [...baseFiles, testPackage, ...(exampleTest ? [exampleTest] : [])]);
-  if (problem) return { reason: problem };
+  const context = limitSize({ diff: await readDiff(base, head, sentFiles), baseFiles, exampleTest }, [testPackage], canSearch);
+  if ("reason" in context) return context;
 
   return {
     context,

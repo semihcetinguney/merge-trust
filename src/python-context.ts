@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, sizeProblem, warnAboutSize, type ChangeContext, type SourceFile } from "./context.js";
+import { folderOf, listFiles, optionPath, readDiff, readSource, samePath, sharedFolders, sizeProblem, limitSize, type ChangeContext, type SourceFile } from "./context.js";
 import type { Checkout } from "./worktrees.js";
 
 // How the new test has to be written and run.
@@ -29,6 +29,7 @@ export async function collectPythonContext(
   base: Checkout,
   head: Checkout,
   testProjectOption: string | undefined,
+  canSearch: boolean,
 ): Promise<PythonContext | undefined> {
   const changedFiles = (patterns: string[]) =>
     listFiles(base.dir, ["diff", "--name-only", "--no-renames", "-z", base.sha, head.sha, "--", ...patterns]);
@@ -53,7 +54,7 @@ export async function collectPythonContext(
         folder = posix.dirname(files.find((path) => samePath(posix.dirname(path), wanted))!);
       }
     }
-    if (folder !== undefined) return collect(base, head, files, changed, code, folder);
+    if (folder !== undefined) return collect(base, head, files, changed, code, folder, canSearch);
     if (code.length === 0 || otherLanguages) return undefined; // the other languages name the projects to choose from
     throw new Error(`--test-project "${testProjectOption}" is not a Python project that exists in both base and head.${list(files)}`);
   }
@@ -61,7 +62,7 @@ export async function collectPythonContext(
   if (code.length === 0) {
     return changed.length > 0 && !otherLanguages ? { reason: "the change touches no Python code outside the tests." } : undefined;
   }
-  const result = await collect(base, head, files, changed, code, undefined);
+  const result = await collect(base, head, files, changed, code, undefined, canSearch);
   if (otherLanguages) {
     // Without a way to test the Python side, only the other side is left.
     if ("reason" in result) return undefined;
@@ -79,6 +80,7 @@ async function collect(
   changed: string[],
   code: string[],
   chosen: string | undefined,
+  canSearch: boolean,
 ): Promise<PythonContext> {
   if (code.length === 0) return { reason: "the change touches no Python code outside the tests." };
   const folders = chosen === undefined ? [...new Set(code.map((path) => projectFolder(files, path)))] : [chosen];
@@ -98,11 +100,10 @@ async function collect(
     // A file that is new in head has no base version. The diff shows it completely.
     if (existsSync(join(base.dir, path))) baseFiles.push(await readSource(base.dir, path));
   }
-  const context = { diff: await readDiff(base, head, SENT_FILES), baseFiles, exampleTest };
   const projectFile = await readProjectFile(base, files, folder);
-  const sent = [...baseFiles, projectFile, ...(exampleTest ? [exampleTest] : [])];
-  const problem = warnAboutSize(context.diff, sent);
-  if (problem) return { reason: problem };
+  const context = limitSize({ diff: await readDiff(base, head, SENT_FILES), baseFiles, exampleTest }, [projectFile], canSearch);
+  if ("reason" in context) return context;
+  const sent = [...context.baseFiles, projectFile, ...(context.exampleTest ? [context.exampleTest] : [])];
 
   let fixtures: SourceFile[] = [];
   for (let parent = testFolder; ; parent = posix.dirname(parent)) {

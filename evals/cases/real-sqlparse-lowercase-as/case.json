@@ -1,0 +1,12 @@
+{
+  "claim": "A function call is also grouped as a Function in \"create table foo as select bar(1)\" with a lowercase \"as\"",
+  "expected": "proven",
+  "why": "Real fix, commit 111b35c of sqlparse. Only an uppercase AS was recognised.",
+  "source": {
+    "repository": "https://github.com/andialbrecht/sqlparse",
+    "base": "f80af6a4007f11ada847218df8c29dc859238290",
+    "head": "111b35cffcfe44b16fbdd27507f165bafd52a2a1",
+    "tests": "tests",
+    "language": "py"
+  }
+}

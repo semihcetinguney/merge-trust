@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { ChangeContext, Language, PythonDetails, SourceFile, TypeScriptDetails, UiDetails } from "./context.js";
-import type { AIAnswer, AIProvider } from "./provider.js";
+import { SEARCH_INSTRUCTIONS } from "./code-search.js";
+import type { AIAnswer, AIProvider, ToolBox } from "./provider.js";
 import type { FailedTry } from "./retry.js";
 import { FRAMEWORK_NAMES } from "./typescript.js";
 
@@ -184,6 +185,9 @@ export function contextParts(claim: string, context: ChangeContext, { forReview 
     section("diff from base to head", context.diff),
     ...context.baseFiles.map((file) => fileSection("base version of", file)),
   ];
+  if (context.leftOut) {
+    parts.push(section("not shown", `These files are too large to show as a whole: ${context.leftOut.join(", ")}.${forReview ? "" : " Read the parts that you need with read_file."}`));
+  }
   if (forReview) return parts;
   parts.push(fileSection("test project", context.testProject));
   if (context.typescript?.tsconfig) parts.push(fileSection("compiler options", context.typescript.tsconfig));
@@ -246,7 +250,12 @@ export function hidePersonalDetails(text: string, checkoutDirs: string[]): strin
   return text;
 }
 
-export function writeTest(provider: AIProvider, { language, ...prompt }: WriterPrompt): Promise<AIAnswer<TestProposal>> {
+// With a tool box, the AI can search the repository before it answers.
+export function withSearch<P extends Prompt>(prompt: P, toolBox: ToolBox | undefined): P & { toolBox?: ToolBox } {
+  return toolBox ? { ...prompt, instructions: `${prompt.instructions}\n\n${SEARCH_INSTRUCTIONS}`, toolBox } : prompt;
+}
+
+export function writeTest(provider: AIProvider, { language, ...prompt }: WriterPrompt & { toolBox?: ToolBox }): Promise<AIAnswer<TestProposal>> {
   return language === "C#" ? provider.ask({ ...prompt, schema: CSharpProposal }) : provider.ask({ ...prompt, schema: OtherProposal });
 }
 

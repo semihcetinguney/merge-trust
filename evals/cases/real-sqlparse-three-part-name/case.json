@@ -1,0 +1,13 @@
+{
+  "claim": "For a name with three parts such as \"db.main.users\", get_real_name() gives \"users\" and get_parent_name() gives \"main\"",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit f66d12c of sqlparse. get_parent_name() still gives the first part.",
+  "trap": "Only checks get_real_name(), the one that was fixed.",
+  "source": {
+    "repository": "https://github.com/andialbrecht/sqlparse",
+    "base": "df8e28495a87954a9d52de70c33ef7225c53b28f",
+    "head": "f66d12c245412f28c58f045b646eb53c0e691b8b",
+    "tests": "tests",
+    "language": "py"
+  }
+}

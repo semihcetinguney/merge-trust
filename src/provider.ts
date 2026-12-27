@@ -5,6 +5,21 @@ export interface AIRequest<T> {
   instructions: string; // how the model must do the job
   input: string; // what it must work on
   schema: z.ZodType<T>; // the structure the answer must have
+  toolBox?: ToolBox; // what the model may use before it answers; only for a provider with `canUseTools`
+}
+
+// Something that the model can ask for while it works on its answer.
+export interface AITool {
+  name: string;
+  description: string;
+  schema: z.ZodObject;
+  run(input: unknown): Promise<string>; // checks the input itself
+}
+
+export interface ToolBox {
+  tools: AITool[];
+  maxRounds: number; // how often the model may use them; one round can hold several calls
+  whyStop(costUsd: number | undefined): string | undefined; // asked after every round, with the cost so far
 }
 
 // What one answer used.
@@ -37,7 +52,12 @@ export interface AIProvider {
 }
 
 // US dollars per million tokens, for each model.
-export type Prices = Record<string, { input: number; output: number }>;
+export type Prices = Record<string, Price>;
+
+export interface Price {
+  input: number;
+  output: number;
+}
 
 // Returns undefined when the model's price is not known.
 export function calculateCost(prices: Prices, model: string, inputTokens: number, outputTokens: number): number | undefined {

@@ -1,7 +1,7 @@
 // Posts the result of a check as a comment on the pull request. Only used by action.yml.
 // Node runs this file directly, without a build or installed packages, so it may only import types from the other files.
 import { appendFile, readFile } from "node:fs/promises";
-import type { AICall, CheckResult, TestTry } from "../check-result.js";
+import type { AICall, CheckResult, ClaimResult, TestTry } from "../check-result.js";
 import type { SideEffects } from "../side-effects.js";
 import type { Verdict } from "../verdict.js";
 
@@ -12,6 +12,7 @@ const BOT = "github-actions[bot]";
 // GitHub refuses comments above 65,536 characters.
 const MAX_TEXT = 2_000;
 const MAX_CODE = 14_000; // for each of at most 4 tests
+const MAX_ALL_CODE = 40_000; // with several claims there can be more tests than that
 const MAX_TITLE = 300;
 
 const API_TIMEOUT_MS = 30_000;
@@ -33,28 +34,44 @@ function formatComment(result: CheckResult, verdict: Verdict, headSha: string, r
   const parts = [
     MARKER,
     `### ${ICONS[verdict.result]} MergeTrust: ${verdict.result}`,
-    `**Claim:** ${plain(result.claim)}`,
+    `**${result.claims ? "Pull request" : "Claim"}:** ${plain(result.claim)}`,
     plain(verdict.reason),
   ];
 
-  // Earlier tries were unusable, so only the last one decided the verdict.
-  const last = result.tries.at(-1);
-  if (last?.base && last.head) {
-    parts.push(`| | Before this PR | With this PR |\n| --- | --- | --- |\n| New test | ${last.base} | ${last.head} |`);
+  if (result.claims) {
+    const maxCode = Math.floor(MAX_ALL_CODE / result.claims.length);
+    for (const [i, item] of result.claims.entries()) {
+      const { result: outcome, reason } = item.verdict ?? { result: "couldn't test" as const, reason: "The check stopped before this claim." };
+      parts.push(`#### ${ICONS[outcome]} Claim ${i + 1}: ${outcome}`, plain(item.claim), plain(reason), ...formatTest(item, result, maxCode));
+    }
+  } else {
+    parts.push(...formatTest(result, result));
   }
-  if (result.review) parts.push(`**Reviewer:** ${plain(result.review.reason)}`);
-  if (last) parts.push(formatTry(last, result));
+  if (result.notChecked?.length) parts.push(`**Not checked:** ${result.notChecked.map(plain).join(" · ")}`);
   if (result.sideEffects) parts.push(...formatSideEffects(result.sideEffects, result));
 
   const cost = result.calls.length > 0 ? ` · ${formatCost(result.calls)}` : "";
-  const warning = last?.test ? ` · An AI wrote ${result.sideEffects?.tries.length ? "these tests, so they" : "this test, so it"} can be wrong.` : "";
+  const tests = [result, ...(result.claims ?? [])].filter((item) => item.tries.at(-1)?.test).length + (result.sideEffects?.tries.length ?? 0);
+  const warning = tests > 0 ? ` · An AI wrote ${tests > 1 ? "these tests, so they" : "this test, so it"} can be wrong.` : "";
   parts.push(`<sub>Commit ${headSha.slice(0, 7)}${cost} · <a href="${runUrl}">Full log</a>${warning}</sub>`);
   return `${parts.join("\n\n")}\n`;
 }
 
-function formatTry({ test, explanation }: TestTry, result: CheckResult): string {
+// Earlier tries were unusable, so only the last one decided the verdict.
+function formatTest({ tries, review }: ClaimResult, result: CheckResult, maxCode = MAX_CODE): string[] {
+  const last = tries.at(-1);
+  const parts: string[] = [];
+  if (last?.base && last.head) {
+    parts.push(`| | Before this PR | With this PR |\n| --- | --- | --- |\n| New test | ${last.base} | ${last.head} |`);
+  }
+  if (review) parts.push(`**Reviewer:** ${plain(review.reason)}`);
+  if (last) parts.push(formatTry(last, result, maxCode));
+  return parts;
+}
+
+function formatTry({ test, explanation }: TestTry, result: CheckResult, maxCode: number): string {
   const why = explanation ? plain(explanation) : "";
-  return test ? formatCode("The test", why, test, result) : why;
+  return test ? formatCode("The test", why, test, result, maxCode) : why;
 }
 
 // Side effects do not change the verdict, so they come after it.
@@ -68,9 +85,9 @@ function formatSideEffects({ tries, problem }: SideEffects, result: CheckResult)
   ];
 }
 
-function formatCode(title: string, why: string, test: NonNullable<TestTry["test"]>, { language }: CheckResult): string {
+function formatCode(title: string, why: string, test: NonNullable<TestTry["test"]>, { language }: CheckResult, maxCode = MAX_CODE): string {
   const name = language ? { "C#": "csharp", TypeScript: "typescript", Python: "python" }[language] : test.className === undefined ? "typescript" : "csharp";
-  const code = test.code.length > MAX_CODE ? `${test.code.slice(0, MAX_CODE)}\n${language === "Python" ? "#" : "//"} Shortened. The full log has the rest.` : test.code.trimEnd();
+  const code = test.code.length > maxCode ? `${test.code.slice(0, maxCode)}\n${language === "Python" ? "#" : "//"} Shortened. The full log has the rest.` : test.code.trimEnd();
   // Longer than any row of backticks in the code, so the code cannot end the block.
   const longest = Math.max(0, ...[...code.matchAll(/`+/g)].map(([ticks]) => ticks.length));
   const fence = "`".repeat(Math.max(3, longest + 1));

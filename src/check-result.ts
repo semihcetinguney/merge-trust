@@ -8,7 +8,7 @@ import type { Verdict } from "./verdict.js";
 
 // One call to an AI, also when it failed.
 export interface AICall extends Usage {
-  role: "writer" | "reviewer" | "side effects" | "side effect reviewer";
+  role: "claims" | "writer" | "reviewer" | "side effects" | "side effect reviewer";
   error?: string;
 }
 
@@ -20,17 +20,27 @@ export interface TestTry {
   head?: SingleTestRun["result"];
 }
 
-// What --json saves. It has a verdict or an error, and neither while the check is still running.
-export interface CheckResult {
+// How the check of one claim went.
+export interface ClaimResult {
   claim: string;
-  language?: Language; // missing when the check stopped before it was known
+  quote?: string; // the words of the author that the claim comes from, when the AI found it in the description
   verdict?: Verdict;
   verdictBeforeReview?: Verdict; // only when the reviewer was asked
   review?: { provesClaim: boolean; reason: string };
+  tries: TestTry[];
+}
+
+// What --json saves. It has a verdict or an error, and neither while the check is still running.
+export interface CheckResult extends ClaimResult {
+  language?: Language; // missing when the check stopped before it was known
+  // Only for a description with more than one claim. Then `claim` is the title, `verdict` is about all claims together,
+  // and `tries` is empty, because every claim has its own.
+  claims?: ClaimResult[];
+  notChecked?: string[]; // claims above --max-claims
   sideEffects?: SideEffects; // only when they were asked for
   error?: string;
-  tries: TestTry[];
   calls: AICall[];
+  searches?: string[]; // what the AI looked up in the repository; only with --search
 }
 
 export async function saveCheckResult(path: string, result: CheckResult): Promise<void> {

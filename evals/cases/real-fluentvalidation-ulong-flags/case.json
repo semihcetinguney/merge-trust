@@ -1,0 +1,12 @@
+{
+  "claim": "IsInEnum works for a flags enum of type ulong that uses the highest bit, instead of throwing an OverflowException",
+  "expected": "proven",
+  "why": "Real fix, commit a8ca6ac of FluentValidation. Convert.ToInt64 refuses such a value.",
+  "source": {
+    "repository": "https://github.com/FluentValidation/FluentValidation",
+    "base": "82348e50e1d4a74ae9b93d29b4a10a7118c81286",
+    "head": "a8ca6ac3e7f35da9448a28e0ab84ae914cca4fb1",
+    "tests": "src/FluentValidation.Tests",
+    "language": "cs"
+  }
+}

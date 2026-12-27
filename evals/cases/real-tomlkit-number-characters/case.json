@@ -1,0 +1,13 @@
+{
+  "claim": "A number with characters that Python accepts but TOML does not, such as Arabic digits or a form feed at the end, is refused with a ParseError",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit 0bfd751 of tomlkit. It only refused other digits. The form feed was fixed later, in commit 759ca3f.",
+  "trap": "Only checks the digits, and not the form feed.",
+  "source": {
+    "repository": "https://github.com/python-poetry/tomlkit",
+    "base": "87fc86a8d1b4d920a7ed277eaea947c6228729ed",
+    "head": "0bfd751461c52701425905bda7ad28d5a806dd7f",
+    "tests": "tests",
+    "language": "py"
+  }
+}

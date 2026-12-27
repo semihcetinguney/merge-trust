@@ -1,0 +1,13 @@
+{
+  "claim": "Fix regression in the requirement parser",
+  "description": "Since the last release, a requirement that combines `===` with another specifier is refused when there is a space in it:\n\n```python\nRequirement(\"foo===arbitrarystring,>= 1\")  # InvalidRequirement\nRequirement(\"foo===arbitrarystring,>=1\")   # fine\n```\n\nWith this change both are accepted again. I also ran the linter and updated my fork.\n",
+  "expected": "proven",
+  "why": "Real fix, commit 5a7d338 of packaging. The title says nothing that can be tested, the description does.",
+  "source": {
+    "repository": "https://github.com/pypa/packaging",
+    "base": "a00861f4cb12f5705a95e277862cdcd7387abfde",
+    "head": "5a7d3386d2777180a381eb947f21293124ce8df5",
+    "tests": "tests",
+    "language": "py"
+  }
+}

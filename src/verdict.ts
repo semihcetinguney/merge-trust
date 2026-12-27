@@ -44,6 +44,15 @@ export function applyReview(proven: Verdict, review: "approved" | "rejected" | "
   }
 }
 
+// The verdict of a change with several claims. It is only proven when every claim is, and one that is wrong is enough for "not proven".
+export function combineVerdicts(verdicts: Verdict[]): Verdict {
+  const count = (result: Verdict["result"]) => verdicts.filter((verdict) => verdict.result === result).length;
+  const some = (number: number) => `${number} of ${verdicts.length} claims ${number === 1 ? "is" : "are"}`;
+  if (count("not proven") > 0) return { result: "not proven", reason: `${some(count("not proven"))} not proven.` };
+  if (count("couldn't test") > 0) return couldNotTest(`${some(count("proven"))} proven, and the rest could not be tested.`);
+  return { result: "proven", reason: `All ${verdicts.length} claims are proven.` };
+}
+
 export function couldNotTest(reason: string): Verdict {
   return { result: "couldn't test", reason };
 }

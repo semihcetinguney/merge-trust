@@ -1,0 +1,13 @@
+{
+  "claim": "ordinal() raises BadNumValueError for a text that starts with a digit but is no number, such as \"1abc\" and \"1.abc2\"",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit cdb7d3e of inflect. With a dot in the text it only looks at the last character.",
+  "trap": "Only checks a text without a dot.",
+  "source": {
+    "repository": "https://github.com/jaraco/inflect",
+    "base": "262a247d2d99a47a520cdb2d46adb90df88b4326",
+    "head": "cdb7d3eb0c1d910c0a22768334addedd3aaa2882",
+    "tests": "tests",
+    "language": "py"
+  }
+}

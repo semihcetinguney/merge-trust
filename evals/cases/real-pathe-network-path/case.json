@@ -1,0 +1,13 @@
+{
+  "claim": "resolve keeps the two slashes at the start of a network path and of a device path: \"//server/share/x\" and \"//./pipe/x\" both stay the same",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit b52fcac of pathe. It still removes the dot of a device path, and puts the current folder there.",
+  "trap": "Only checks a network path, and not a device path.",
+  "source": {
+    "repository": "https://github.com/unjs/pathe",
+    "base": "55a21be8a14b70ec67098d3f68f54a34f3796fd4",
+    "head": "b52fcacc59717a1e4a8783d4bbfae7fa81b4db07",
+    "tests": "test",
+    "language": "ts"
+  }
+}

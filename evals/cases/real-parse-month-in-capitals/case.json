@@ -1,0 +1,12 @@
+{
+  "claim": "A date with the month in capitals or lowercase, such as \"10/NOV/2011\", is read by {:tg} instead of ending in a KeyError",
+  "expected": "proven",
+  "why": "Real fix, commit 0f6e9e5 of parse. The pattern ignores case, the list of months did not.",
+  "source": {
+    "repository": "https://github.com/r1chardj0n3s/parse",
+    "base": "74d40e31f001e3f1cf05a997d08488d2cf5a1df3",
+    "head": "0f6e9e5fd00f0558ea652508f0c07a0a5e602bdc",
+    "tests": "tests",
+    "language": "py"
+  }
+}

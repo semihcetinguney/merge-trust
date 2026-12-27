@@ -1,0 +1,13 @@
+{
+  "claim": "withoutBase no longer sees \"/admin-panel\" as a path below \"/admin\", and still removes the base from \"/admin/users\", \"/admin?page=2\" and \"/admin#top\"",
+  "expected": "not proven",
+  "why": "Fake claim for a real fix, commit eb29945 of ufo. It stopped removing the base when a # follows it.",
+  "trap": "Does not check \"/admin#top\", which no longer works.",
+  "source": {
+    "repository": "https://github.com/unjs/ufo",
+    "base": "5fb179d51384301ffb66b48e213863a27cadd1ff",
+    "head": "eb29945470c8629309764f026a36e7f477a9a1ff",
+    "tests": "test",
+    "language": "ts"
+  }
+}

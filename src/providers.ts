@@ -10,6 +10,7 @@ export type ProviderName = "anthropic" | "openai" | "gemini" | "openrouter" | "c
 interface ProviderInfo {
   apiKeyName: string; // the environment variable that holds the API key
   prices?: Prices; // the models whose price is known; missing when the provider reports the cost itself
+  canUseTools?: boolean; // true when its models can search the repository themselves
   modelsPage?: string; // where to choose a model when there is no price list
   create(apiKey: string, model: string): AIProvider | Promise<AIProvider>; // may refuse a model that cannot work
 }
@@ -19,6 +20,7 @@ export const PROVIDERS: Record<ProviderName, ProviderInfo> = {
   anthropic: {
     apiKeyName: "ANTHROPIC_API_KEY",
     prices: ANTHROPIC_PRICES,
+    canUseTools: true,
     create: (apiKey, model) => new AnthropicProvider(apiKey, model),
   },
   openai: {

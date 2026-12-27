@@ -25,6 +25,8 @@ interface EvalOptions {
   reviewerModel?: string;
   maxCost: number;
   sideEffects?: boolean;
+  search?: boolean;
+  real?: boolean;
 }
 
 interface ModelChoice {
@@ -47,6 +49,7 @@ interface EvalRun {
   uncommittedChanges: boolean; // true when the commit alone does not tell which code ran
   writer: ModelChoice;
   reviewer?: ModelChoice;
+  search: boolean; // whether the writer could search the repository
   maxCostUsd: number;
   costUsd: number;
   score: Score;
@@ -66,13 +69,16 @@ const program = new Command()
   .option("--reviewer-model <id>", "model that reviews the tests; required with --reviewer")
   .option("--max-cost <dollars>", "start no new case once this much is spent", parseDollars, 1)
   .option("--side-effects", "also look for side effects after a proven claim (one or more extra calls)")
+  .option("--search", "let the AI search the repository; compare the result with a run without it")
+  .option("--real", "only the cases from open-source projects")
   .action(runEvals);
 
 async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   if (options.reviewerModel && !options.reviewer) throw new Error("--reviewer-model needs --reviewer.");
+  if (options.search && !PROVIDERS[options.provider].canUseTools) throw new Error(`--search does not work with --provider ${options.provider} yet.`);
   const writer = await chooseModel(options.provider, options.model, "--model");
   const reviewer = options.reviewer && (await chooseModel(options.reviewer, options.reviewerModel, "--reviewer-model"));
-  const cases = await loadCases([...new Set(names)]);
+  const cases = await loadCases([...new Set(names)], options.real);
 
   const run: EvalRun = {
     startedAt: new Date().toISOString(),
@@ -81,6 +87,7 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
     uncommittedChanges: (await git(ROOT_DIR, ["status", "--porcelain", "--", ".", ":(exclude)evals/results"])) !== "",
     writer,
     reviewer,
+    search: options.search === true,
     maxCostUsd: options.maxCost,
     costUsd: 0,
     score: score([]),
@@ -90,11 +97,12 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
   await mkdir(RESULTS_DIR, { recursive: true });
   // Such as 2026-12-22T15-53-13_model-a.json. Windows does not allow colons in a file name,
   // and the slash in a model of OpenRouter would mean a folder.
-  const file = join(RESULTS_DIR, `${run.startedAt.slice(0, 19).replaceAll(":", "-")}_${writer.model.replace(/[^\w.-]+/g, "-")}.json`);
+  const file = join(RESULTS_DIR, `${run.startedAt.slice(0, 19).replaceAll(":", "-")}_${writer.model.replace(/[^\w.-]+/g, "-")}${options.search ? "_search" : ""}.json`);
   await writeFile(file, toJson(run), { flag: "wx" }); // noticed now, and not after the first paid case
 
   console.log(`Writer:   ${writer.model}`);
   console.log(`Reviewer: ${reviewer?.model ?? "none"}`);
+  console.log(`Search:   ${options.search ? "yes" : "no"}`);
   console.log(`Cases:    ${cases.length}, up to ${CASES_AT_ONCE} at once`);
   console.log(`Limit:    $${options.maxCost}. Cases that are already running then still finish, so a run can cost more.`);
   console.log();
@@ -109,7 +117,7 @@ async function runEvals(names: string[], options: EvalOptions): Promise<void> {
       run.notRun.push(evalCase.name);
       return;
     }
-    const result = await runCase(evalCase, root, writer, reviewer, options.sideEffects ? ["--side-effects"] : []);
+    const result = await runCase(evalCase, root, writer, reviewer, [...(options.sideEffects ? ["--side-effects"] : []), ...(options.search ? ["--search"] : [])]);
     run.cases.push(result);
     run.costUsd += result.costUsd;
     updateScores(run);
@@ -163,6 +171,11 @@ async function runCase(
     const repo = join(root, name);
     await createRepo(evalCase, repo);
     const args = ["--provider", writer.provider, "--model", writer.model, ...moreArgs];
+    if (evalCase.description !== undefined) {
+      const file = join(root, `${name}.txt`);
+      await writeFile(file, evalCase.description);
+      args.push("--description", file);
+    }
     if (reviewer) args.push("--reviewer", reviewer.provider, "--reviewer-model", reviewer.model);
     result = await checkWithAI(repo, claim, args, join(root, `${name}.json`));
   } catch (error) {
