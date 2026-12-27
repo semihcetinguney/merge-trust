@@ -1,7 +1,7 @@
 # MergeTrust
 
 > [!IMPORTANT]
-> **This page describes version 0.3.0, which is not released yet.** The version on npm and the GitHub Action `v0` are 0.2.0. They only check .NET projects, use only the title of a pull request, and have no sandbox, no side effects and no support for private repositories. Use [the README of 0.2.0](https://github.com/semihcetinguney/merge-trust/blob/v0.2.0/README.md) for them.
+> **This page describes version 0.3.0, which is not released yet.** The version on npm and the GitHub Action `v0` are 0.2.0. They only check .NET projects, have no verdict for new features, use only the title of a pull request, and have no sandbox, no side effects and no support for private repositories. Use [the README of 0.2.0](https://github.com/semihcetinguney/merge-trust/blob/v0.2.0/README.md) for them.
 
 MergeTrust checks whether a code change really does what its author claims. An AI writes a test for the claim, and the claim counts as proven only when that test **fails on the old code and passes on the new code**.
 
@@ -40,7 +40,7 @@ This output is shortened. _Base_ is the code before the change, and _head_ is th
 4. Send the claim, the diff and the related code to an AI, which writes one test. With [`--search`](#let-the-ai-search-the-repository) it can look at other files first.
 5. Run that test on both versions. If it looks like proof, run it 4 more times on both. When the result is not the same every time, the verdict is `couldn't test`, because a test that fails by chance proves nothing. If the test is unusable, for example because it does not compile, ask for a new one, up to 3 times.
 6. Optional: a second AI call reviews a test that looks like proof, and can reject it when it is too weak.
-7. Optional: after a proven claim, [look for side effects](#side-effects) of the change.
+7. Optional: after a claim that is right, [look for side effects](#side-effects) of the change.
 
 ### Projects without xUnit tests
 
@@ -106,7 +106,7 @@ The title of a pull request is often vague, and the description says more. With 
 
 1. One extra AI call lists what the author claims. MergeTrust drops a claim when the words it is based on are not in the text.
 2. Each claim gets its own test and its own verdict. At most 3 claims are checked, or 1 to 5 with `--max-claims`. The others are listed as not checked.
-3. The change is `proven` when all checked claims are proven. One claim that is `not proven` makes the whole result `not proven`.
+3. The change is `proven` when all checked claims are proven, or `works as claimed` when some of them are about [new features](#new-features). One claim that is `not proven` makes the whole result `not proven`.
 
 ```
 Claim 1: proven. camel("_foo_bar") returns "fooBar" instead of "FooBar"
@@ -142,12 +142,34 @@ MergeTrust does not run your existing tests, because most projects already do th
 | Verdict         | Meaning                                                                       | Exit code |
 | --------------- | ----------------------------------------------------------------------------- | --------- |
 | `proven`        | The test fails on base and passes on head, 5 times in a row, and the reviewer, if used, agrees. | 0         |
+| `works as claimed` | For a [new feature](#new-features): the test passes on head 5 times in a row, and cannot work on base. Weaker than `proven`. | 3         |
 | `not proven`    | The test gives any other pass or fail result, or the reviewer rejects it.     | 1         |
 | `couldn't test` | No usable test was possible, or something went wrong.                         | 2         |
 
+### New features
+
+A new function cannot fail on the old code, because it is not there. A test for it does not even compile, so it can never be `proven`. For such a claim, MergeTrust has a weaker verdict: `works as claimed`.
+
+```
+Claim: Add LoyaltyPoints(), which gives 1 point for every full 10 euros
+
+          Base           Head
+Result    did not build  passed
+
+Verdict: works as claimed. The test passes on head. It tests something that base does not have, so it could not fail there first.
+```
+
+- The AI decides if a claim is about something new. MergeTrust then accepts the test only when it really uses something that the old code does not have, and passes on the new code 5 times in a row.
+- When the test fails on the new code, the verdict is `not proven`, as for a fix.
+- The AI is told to test a fix through code that both versions have. If it makes a mistake there, the worst result is `works as claimed`, and never `proven`.
+- With several claims, the result is `works as claimed` when all of them are right and at least one is about something new.
+- A test from `--test-file` needs `--new-feature` for this.
+
+**Why it is weaker:** nothing shows that the test can fail. A test that checks too little also passes. So use a [reviewer](#options) for new features: it rejects a test that only checks that the new code exists. No AI has written such tests yet, so I do not know how often this goes wrong.
+
 ### Side effects
 
-A fix can do what it claims and still break something else. With `--side-effects`, MergeTrust looks for that after a proven claim:
+A fix can do what it claims and still break something else. With `--side-effects`, MergeTrust looks for that after a claim that is `proven` or `works as claimed`:
 
 1. The AI that wrote the test gets one more call. It looks for behaviour that the change broke or altered and that the claim does not mention, and writes up to 3 tests for it.
 2. Each test runs on both versions, and 4 more times when it finds something. It shows a side effect only when it **passes on the old code and fails on the new code**, the opposite of the test for the claim.
@@ -224,6 +246,8 @@ This is a small number, and not a random choice: I picked pull requests that I e
 - Six cases for Angular and React, whose names start with `angular-` and `react-`, have only been checked with hand-written tests. No AI has run them yet.
 - The same is true for the Python cases, whose names start with `py-`, and for `receipt-in-alphabetical-order`, a C# case with a side effect.
 
+- Eight cases are about new features: seven of them, whose names hold `new`, and `fixed-only-in-new-method`, where a claimed fix only adds a new method. No AI has run them yet either.
+
 The cases are in [`evals/cases`](evals/cases).
 
 ### Harder cases from real bug fixes
@@ -295,7 +319,8 @@ The token only goes to GitHub, to read the pull request and download its code. M
 | `--reviewer <name>`     | Adds the review, by one of the same providers. Off by default. It can be another provider than the one that writes.                            |
 | `--reviewer-model <id>` | Chooses the model that reviews. Required with `--reviewer`.                                                                                    |
 | `--test-file <path>`    | Uses your own test instead of asking the AI. Free, unless you add `--reviewer`.                                                                |
-| `--side-effects`        | After a proven claim, also looks for [side effects](#side-effects). Off by default.                                                            |
+| `--new-feature`         | Says that the test in `--test-file` is for a [new feature](#new-features).                                                                     |
+| `--side-effects`        | After a claim that is right, also looks for [side effects](#side-effects). Off by default.                                                            |
 | `--max-cost <dollars>`  | Starts no new AI call once this much is spent. No limit by default.                                                                            |
 | `--json <path>`         | Also saves the verdict, the tests and the cost in a file.                                                                                      |
 
@@ -418,7 +443,7 @@ The same file works for every language, because the [sandbox](#the-sandbox) choo
 Then add the `bug` label to a pull request. GitHub creates this label in every new repository. MergeTrust takes the [claims from the title, the description and the linked issues](#claims-from-the-description), so write what the change does, such as "The discount is applied only once to the cart total".
 
 - **It costs money.** Every push to a pull request with the label is a new check, of up to 3 claims. A title like "Update packages" cannot be tested, so give the label only to changes with a clear claim.
-- **It warns, and does not block.** The step also succeeds when the verdict is `not proven` or `couldn't test`. It fails only when the check could not start or the comment could not be posted. To decide yourself, give the step an `id` and read its `verdict` output.
+- **It warns, and does not block.** The step also succeeds when the verdict is `not proven` or `couldn't test`. A new feature gets `works as claimed`. It fails only when the check could not start or the comment could not be posted. To decide yourself, give the step an `id` and read its `verdict` output.
 - **It skips pull requests from forks.** GitHub gives them no API key.
 - **It runs the code of the pull request** on GitHub's machine, in the [sandbox](#the-sandbox), where it cannot read your API key. A project that does not work there needs `sandbox: false`. Then the code can read the key, so do that only in repositories where you trust everyone who can push. Runners of your own need Docker.
 - **It works in private repositories.** The diff and related code still go to the AI provider.

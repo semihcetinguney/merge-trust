@@ -14,7 +14,7 @@ export async function checkWithTestFile(repo: string, claim: string, testFile: s
   const output = await runCheck(repo, claim, ["--test-file", testFile, ...moreArgs], { ...process.env, ...NO_KEYS });
 
   // Read from the text, because exit code 2 can mean "couldn't test" but also an error.
-  const match = output.match(/^Verdict: (proven|not proven|couldn't test)\. (.*)$/m);
+  const match = output.match(/^Verdict: (proven|works as claimed|not proven|couldn't test)\. (.*)$/m);
   if (!match) throw new Error(`mergetrust check gave no verdict:\n${output.trimEnd()}`);
   const sideEffects = Number(output.match(/^Side effects: (\d+) found\.$/m)?.[1] ?? 0);
   return { result: match[1] as Verdict["result"], reason: match[2].trim(), sideEffects };

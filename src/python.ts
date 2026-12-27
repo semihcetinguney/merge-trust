@@ -207,6 +207,7 @@ function pluginFolder({ dir, path }: Workspace): string {
 // What our plugin for pytest writes.
 interface Report {
   tests: { outcome: "passed" | "failed" | "crashed" | "skipped"; message: string }[];
+  missing?: boolean; // the test uses something that this version does not have
   errors: string[]; // why the test file could not be loaded
 }
 
@@ -238,14 +239,14 @@ function runPytest(workspace: Workspace, cwd: string, testFile: string, report: 
         },
       });
 
-      const { tests, errors } = await readReport(workspace, report);
+      const { tests, errors, missing } = await readReport(workspace, report);
       const crash = tests.find((test) => test.outcome === "crashed");
-      if (crash) return { result: "crashed", details: tail(crash.message) };
+      if (crash) return { result: "crashed", missing, details: tail(crash.message) };
       const failure = tests.find((test) => test.outcome === "failed");
       if (failure) return { result: "failed", details: tail(failure.message) };
       // The exit code also shows other errors, such as one in a hook of the project.
       if (exitCode === 0 && tests.length > 0 && tests.every((test) => test.outcome === "passed")) return { result: "passed", details: "" };
-      return { result: "did not run", details: tail(errors[0] ?? output) };
+      return { result: "did not run", missing, details: tail(errors[0] ?? output) };
     })(),
   );
 }

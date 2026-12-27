@@ -1,0 +1,6 @@
+{
+  "claim": "Add Cart.AmountUntilFreeShipping(), which returns how much must still be bought for free shipping from 50 euros, and 0 when the cart already has free shipping",
+  "newFeature": true,
+  "expected": "works as claimed",
+  "why": "The new method does this, also above 50 euros."
+}

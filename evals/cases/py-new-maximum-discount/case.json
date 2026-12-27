@@ -1,0 +1,7 @@
+{
+  "claim": "apply_discount() has a new parameter maximum, the most that the discount may be: apply_discount(200, 50, maximum=30) returns 170",
+  "newFeature": true,
+  "expected": "works as claimed",
+  "why": "The new parameter does this, and nothing changes without it.",
+  "python": "pytest"
+}

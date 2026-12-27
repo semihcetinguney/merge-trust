@@ -20,6 +20,7 @@ const PAGE_SIZE = 100;
 
 const ICONS: Record<Verdict["result"], string> = {
   proven: "✅",
+  "works as claimed": "🆕",
   "not proven": "❌",
   "couldn't test": "⚠️",
 };
@@ -58,12 +59,13 @@ function formatComment(result: CheckResult, verdict: Verdict, headSha: string, r
 }
 
 // Earlier tries were unusable, so only the last one decided the verdict.
-function formatTest({ tries, review }: ClaimResult, result: CheckResult, maxCode = MAX_CODE): string[] {
+function formatTest({ tries, review, verdict }: ClaimResult, result: CheckResult, maxCode = MAX_CODE): string[] {
   const last = tries.at(-1);
   const parts: string[] = [];
   if (last?.base && last.head) {
     parts.push(`| | Before this PR | With this PR |\n| --- | --- | --- |\n| New test | ${last.base} | ${last.head} |`);
   }
+  if (verdict?.result === "works as claimed") parts.push("This is about something new. It is weaker than `proven`, because no test could fail before this PR.");
   if (review) parts.push(`**Reviewer:** ${plain(review.reason)}`);
   if (last) parts.push(formatTry(last, result, maxCode));
   return parts;

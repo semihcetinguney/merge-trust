@@ -21,6 +21,7 @@ import { collectPythonContext, type PythonContext } from "./python-context.js";
 import { formatNewTest, formatReport } from "./report.js";
 import { NOT_THE_SAME, PROOF_RUNS, staysTheSame, testClaim, type TrySteps } from "./retry.js";
 import { buildReviewPrompt, formatReview, reviewTest } from "./reviewer.js";
+import type { SingleTestRun } from "./results.js";
 import { requireDocker, withSandboxes } from "./sandbox.js";
 import {
   buildSideEffectPrompt,
@@ -36,7 +37,7 @@ import {
 import { buildPrompt, buildRetryPrompt, formatCost, formatFeedback, formatProposal, formatUsage, withSearch, writeTest } from "./test-writer.js";
 import { FRAMEWORK_NAMES, prepareTypeScript } from "./typescript.js";
 import { collectTypeScriptContext, type TypeScriptContext } from "./typescript-context.js";
-import { applyReview, combineVerdicts, couldNotTest, EXIT_CODES, formatVerdict, type Verdict } from "./verdict.js";
+import { applyReview, combineVerdicts, couldNotTest, EXIT_CODES, formatVerdict, isRight, whatTheTestDid, type Verdict } from "./verdict.js";
 import { localWorkspace, type Workspace } from "./workspace.js";
 import { countUncommitted, findStart, withWorktrees, type Checkout } from "./worktrees.js";
 
@@ -52,6 +53,7 @@ interface CheckOptions {
   timeout: number;
   testProject?: string;
   testFile?: string[];
+  newFeature?: boolean;
   sideEffects?: boolean;
   sideEffectFile?: string[];
   provider?: ProviderName; // only missing when no test has to be written
@@ -106,7 +108,8 @@ program
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
       .conflicts("dryRun"),
   )
-  .option("--side-effects", "after a proven claim, also ask the AI what else the change broke or altered (one more call)")
+  .option("--new-feature", "the test in --test-file is for something that base does not have, so it cannot work there; the AI decides this itself")
+  .option("--side-effects", "after a right claim, also ask the AI what else the change broke or altered (one more call)")
   .addOption(
     new Option("--side-effect-file <path>", `look for a side effect with the test in this file instead of asking the AI; repeat it for up to ${MAX_SIDE_EFFECT_TESTS} tests`)
       .argParser((value: string, previous: string[] | undefined) => [...(previous ?? []), value])
@@ -137,6 +140,7 @@ program
       }
     }
 
+    if (options.newFeature && !options.testFile) throw new Error("--new-feature needs --test-file. The AI decides itself whether a claim is about a new feature.");
     if (options.claim?.trim() === "") throw new Error("--claim is empty. Say what the change is supposed to do.");
 
     // Checked first, so a missing key or a wrong model is not noticed only after the builds.
@@ -157,7 +161,7 @@ program
     if (options.testFile && options.testFile.length > options.retries + 1) {
       throw new Error(`${options.testFile.length} test files are more than the ${options.retries + 1} tries that --retries allows.`);
     }
-    const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map((path) => readTestFile(resolve(path)))));
+    const testsFromFiles = options.testFile && (await Promise.all(options.testFile.map(async (path) => ({ ...(await readTestFile(resolve(path))), usesNewCode: options.newFeature }))));
     if (options.sideEffectFile && options.sideEffectFile.length > MAX_SIDE_EFFECT_TESTS) {
       throw new Error(`Give --side-effect-file at most ${MAX_SIDE_EFFECT_TESTS} times.`);
     }
@@ -197,13 +201,13 @@ program
       // The parent folders hold our own test project.
       const checkoutDirs = [base, head].flatMap(({ dir, path }) => [dir, path.dirname(dir)]);
 
-      const runOnBoth = async (test: NewTest, name: string, runNumber: number) => {
+      const runOnBoth = async (test: NewTest, name: string, runNumber: number, knownBase?: SingleTestRun) => {
         const runName = `${name}-run-${runNumber}`;
         if (runNumber > 1) {
           console.log(`Running it again, to see if the result stays the same (${runNumber} of ${PROOF_RUNS})...`);
-          const onBase = await runNewTest(base, testProject, test, runName, options.timeout);
+          const onBase = knownBase ?? (await runNewTest(base, testProject, test, runName, options.timeout));
           const onHead = await runNewTest(head, testProject, test, runName, options.timeout);
-          console.log(`  base ${onBase.result}, head ${onHead.result}`);
+          console.log(knownBase ? `  head ${onHead.result}` : `  base ${onBase.result}, head ${onHead.result}`);
           return { base: onBase, head: onHead };
         }
         console.log();
@@ -216,16 +220,16 @@ program
         return { base: onBase, head: onHead };
       };
 
-      // Only a test that looks like proof is reviewed. Any other verdict stands without a review.
+      // Only a test that says that the claim is right is reviewed. Any other verdict stands without a review.
       const review = async (verdict: Verdict, item: ClaimResult, lastRun: LastRun | undefined): Promise<Verdict> => {
-        if (!reviewer || !lastRun || verdict.result !== "proven") return verdict;
+        if (!reviewer || !lastRun || !isRight(verdict)) return verdict;
         const limit = costLimitProblem(result.calls, options.maxCost);
         // Without the review that was asked for, the test must not count as proof.
-        if (limit) return couldNotTest(`The test fails on base and passes on head, but it was not reviewed. ${limit}`);
+        if (limit) return couldNotTest(`${whatTheTestDid(verdict)}, but it was not reviewed. ${limit}`);
         console.log();
         console.log(`Asking ${reviewer.model} to review the test...`);
         item.verdictBeforeReview = verdict;
-        const prompt = buildReviewPrompt(item.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs);
+        const prompt = buildReviewPrompt(item.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs, verdict.result === "works as claimed");
         try {
           const answer = await recordCall(result.calls, "reviewer", reviewer.model, reviewTest(reviewer, prompt));
           item.review = answer.value;
@@ -239,12 +243,12 @@ program
         }
       };
 
-      // Only after a proven claim. A change that does not do what it claims must be looked at again anyway.
+      // Only after a right claim. A change that does not do what it claims must be looked at again anyway.
       const lookForSideEffects = async (claim: string, verdict: Verdict): Promise<void> => {
         if (!options.sideEffects && !sideEffectsFromFiles) return;
         const search = (result.sideEffects = { tries: [] as SideEffectTry[] } as NonNullable<CheckResult["sideEffects"]>);
-        if (verdict.result !== "proven") {
-          search.problem = `That only happens when ${result.claims ? "every" : "the"} claim is proven.`;
+        if (!isRight(verdict)) {
+          search.problem = `That only happens when ${result.claims ? "every" : "the"} claim is right.`;
           return;
         }
 
@@ -317,8 +321,8 @@ program
       const checkOneClaim = async (item: ClaimResult, claimNumber: number): Promise<Verdict> => {
         let lastRun: LastRun | undefined;
         const firstPrompt = buildPrompt(item.claim, context);
-        const run: TrySteps["run"] = async (tryNumber, test, runNumber) => {
-          const both = await runOnBoth(test, `${claimNumber}-${tryNumber}`, runNumber);
+        const run: TrySteps["run"] = async (tryNumber, test, runNumber, knownBase) => {
+          const both = await runOnBoth(test, `${claimNumber}-${tryNumber}`, runNumber, knownBase);
           if (runNumber === 1) {
             lastRun = { test, baseFailure: both.base.details };
             Object.assign(item.tries.at(-1)!, { base: both.base.result, head: both.head.result });
@@ -428,7 +432,7 @@ program
         if (options.sideEffects) {
           const search = buildSideEffectPrompt(title, context);
           console.log();
-          console.log("After a proven claim, these instructions would go to the same model, with the same input:");
+          console.log("After a right claim, these instructions would go to the same model, with the same input:");
           console.log(`\n${search.instructions}`);
         }
         if (options.reviewer) {

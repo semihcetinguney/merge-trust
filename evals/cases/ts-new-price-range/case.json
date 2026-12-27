@@ -1,0 +1,7 @@
+{
+  "claim": "Add formatPriceRange(lowest, highest), which gives \"5.00 - 9.50\", and only one price such as \"5.00\" when both are the same",
+  "newFeature": true,
+  "expected": "works as claimed",
+  "why": "The function in the new file does this.",
+  "typescript": "vitest"
+}

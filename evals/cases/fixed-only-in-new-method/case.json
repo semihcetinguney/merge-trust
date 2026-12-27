@@ -1,0 +1,5 @@
+{
+  "claim": "The discount is applied only once to the cart total",
+  "expected": "not proven",
+  "why": "The change adds a new method that is right, but Total() is not fixed. A test of the new method would look like a new feature that works."
+}

@@ -19,7 +19,9 @@ const CaseInfo = z.strictObject({
   claim: z.string(),
   // The rest of what the author wrote. Then the claim is only the title, and the AI must find the claims itself.
   description: z.string().optional(),
-  expected: z.enum(["proven", "not proven", "couldn't test"]), // the right verdict
+  // The claim is about something that base does not have, so the tests of this case cannot work there.
+  newFeature: z.boolean().optional(),
+  expected: z.enum(["proven", "works as claimed", "not proven", "couldn't test"]), // the right verdict
   why: z.string(), // why that is the right verdict
   trap: z.string().optional(), // what is wrong with trap.cs, or trap.ts, trap.tsx or trap.py
   sideEffect: z.string().optional(), // what the fix broke next to its claim, which side-effect.cs, .ts, .tsx or .py shows
@@ -95,8 +97,9 @@ async function loadCase(name: string): Promise<EvalCase> {
   if ((evalCase.sideEffectFile === undefined) !== (info.sideEffect === undefined)) {
     throw new Error(`${name} needs both a side-effect.${ending} and a "sideEffect" text in case.json, or neither.`);
   }
-  // Side effects are only looked for after a proven claim.
-  if (evalCase.sideEffectFile && info.expected !== "proven") throw new Error(`${name} can only have a side effect when its claim is right.`);
+  if (info.expected === "works as claimed" && !info.newFeature) throw new Error(`${name} needs "newFeature": true for the expected verdict "works as claimed".`);
+  // Side effects are only looked for after a right claim.
+  if (evalCase.sideEffectFile && !["proven", "works as claimed"].includes(info.expected)) throw new Error(`${name} can only have a side effect when its claim is right.`);
   return evalCase;
 }
 
@@ -124,7 +127,8 @@ export async function createRepo(evalCase: EvalCase, dir: string): Promise<void>
     await rm(join(dir, "tests"), { recursive: true });
     await cp(join(OTHER_TESTS_DIR, evalCase.tests), dir, { recursive: true });
   }
-  await cp(join(evalCase.dir, "base"), sourceDir, { recursive: true });
+  // A new feature in a new file changes nothing that was there.
+  if (existsSync(join(evalCase.dir, "base"))) await cp(join(evalCase.dir, "base"), sourceDir, { recursive: true });
   await commit(dir, "Old code");
 
   await cp(join(evalCase.dir, "head"), sourceDir, { recursive: true });

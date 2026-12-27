@@ -21,6 +21,7 @@ MISSING = (AttributeError, ImportError, NameError, TypeError)
 
 tests = []
 errors = []
+missing = []
 hidden = []
 known_files = {}
 
@@ -71,6 +72,27 @@ def is_assertion(excinfo):
     return bool(places) and not any(full(name).startswith(CODE) for name in files[places[-1] + 1 :])
 
 
+# Whether the test itself asked for something that is not there. The frames of Python's own import do not count.
+def is_missing(error):
+    if not isinstance(error, MISSING):
+        return False
+    last = None
+    traceback = error.__traceback__
+    while traceback is not None:
+        name = traceback.tb_frame.f_code.co_filename
+        if not name.startswith("<frozen "):
+            last = name
+        traceback = traceback.tb_next
+    return last is not None and is_test_file(last)
+
+
+# pytest wraps an error in the imports of the test file in an error of its own.
+def pytest_exception_interact(node, call, report):
+    error = call.excinfo.value
+    if isinstance(report, pytest.CollectReport) and is_missing(error.__cause__ or error):
+        missing.append(True)
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     report = (yield).get_result()
@@ -80,6 +102,8 @@ def pytest_runtest_makereport(item, call):
         return
     message = report.longreprtext
     outcome = report.outcome
+    if hidden or (call.excinfo is not None and is_missing(call.excinfo.value)):
+        missing.append(True)
     if hasattr(report, "wasxfail"):
         outcome = "skipped"
     elif outcome == "failed":
@@ -98,5 +122,5 @@ def pytest_collectreport(report):
 
 def pytest_sessionfinish(session):
     with open(REPORT, "w") as file:
-        json.dump({"tests": tests, "errors": errors}, file)
+        json.dump({"tests": tests, "errors": errors, "missing": bool(missing)}, file)
 `;

@@ -10,7 +10,8 @@ import { FRAMEWORK_NAMES } from "./typescript.js";
 
 export interface TestProposal {
   // Only a C# test has a class.
-  test: { className?: string; testName: string; code: string } | null;
+  // `usesNewCode`: it is for a new feature, so it cannot work on base.
+  test: { className?: string; testName: string; code: string; usesNewCode?: boolean } | null;
   explanation: string;
 }
 
@@ -20,7 +21,7 @@ function proposal<Test extends z.ZodType>(test: Test) {
     test: test.nullable().describe("The test, or null when the claim cannot be tested under the rules."),
     explanation: z
       .string()
-      .describe("Two or three short sentences: why the test fails on base and passes on head, or why no test is possible."),
+      .describe("Two or three short sentences: why the test fails on base and passes on head, what the test of a new feature shows, or why no test is possible."),
   });
 }
 
@@ -36,8 +37,9 @@ export const OtherTest = z.object({
   code: z.string().describe("The complete file, with its imports."),
 });
 
-const CSharpProposal = proposal(CSharpTest);
-const OtherProposal = proposal(OtherTest);
+const usesNewCode = z.boolean().describe("True only when the claim is about a new feature, and the test uses something that base does not have. False for every other test.");
+const CSharpProposal = proposal(CSharpTest.extend({ usesNewCode }));
+const OtherProposal = proposal(OtherTest.extend({ usesNewCode }));
 
 export interface Prompt {
   instructions: string;
@@ -148,6 +150,12 @@ Rules for the test:
 - On base, the test must fail at an assertion, not because of an exception. An exception that ends the test counts as a crash and proves nothing.
 - If the claim is that something no longer throws, ${rules.noThrow}
 ${commonRules(rules)}
+
+New features are an exception. The claim can be that the change adds something that base does not have, such as a new function, class, parameter, option or component. Then no test can work on base:
+- The test may use what the change adds, and you set usesNewCode to true. All other rules stay the same, and everything that the test uses must exist on head.
+- Test what the new code does, and not only that it exists or gives some result. Take the expected value from the claim. The test must fail at an assertion on head when the new code does something else than the claim says.
+- If the new feature can be used through code that both versions have, such as a new value for a parameter that is already there, write a normal test.
+- Never do this for a claim that something that already existed is fixed or changed. Such a claim needs a test that runs on base and fails there, also when the change adds new code to do it.
 
 If no test can follow these rules, return null for the test and explain why. Do not write a weaker test instead.
 
@@ -262,7 +270,7 @@ export function writeTest(provider: AIProvider, { language, ...prompt }: WriterP
 export function formatProposal(answer: AIAnswer<TestProposal>): string {
   const { value } = answer;
   const lines = value.test
-    ? [`Test written: ${value.test.className === undefined ? "" : `${value.test.className}.`}${value.test.testName}`, "", value.test.code.trimEnd(), "", `Why: ${value.explanation}`]
+    ? [`Test written${value.test.usesNewCode ? " for a new feature" : ""}: ${value.test.className === undefined ? "" : `${value.test.className}.`}${value.test.testName}`, "", value.test.code.trimEnd(), "", `Why: ${value.explanation}`]
     : [`No test written: ${value.explanation}`];
   lines.push("", formatUsage(answer));
   return lines.join("\n");

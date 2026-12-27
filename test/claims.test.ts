@@ -51,6 +51,11 @@ test("several claims are only proven together", () => {
   const proven = { result: "proven", reason: "" } as const;
   const wrong = { result: "not proven", reason: "" } as const;
   assert.equal(combineVerdicts([proven, proven]).result, "proven");
+  const works = { result: "works as claimed" as const, reason: "" };
+  assert.deepEqual(combineVerdicts([proven, works]).result, "works as claimed");
+  assert.deepEqual(combineVerdicts([works, works]).result, "works as claimed");
+  assert.deepEqual(combineVerdicts([works, wrong]).result, "not proven");
+  assert.deepEqual(combineVerdicts([works, couldNotTest("")]).result, "couldn't test");
   assert.deepEqual(combineVerdicts([proven, wrong, couldNotTest("")]), { result: "not proven", reason: "1 of 3 claims is not proven." });
-  assert.deepEqual(combineVerdicts([proven, couldNotTest("")]), { result: "couldn't test", reason: "1 of 2 claims is proven, and the rest could not be tested." });
+  assert.deepEqual(combineVerdicts([proven, couldNotTest("")]), { result: "couldn't test", reason: "1 of 2 claims is right, and the rest could not be tested." });
 });

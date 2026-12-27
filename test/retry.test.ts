@@ -7,15 +7,17 @@ type Result = SingleTestRun["result"];
 type Pair = [base: Result, head: Result];
 
 // Plays a check in which the runs end in the given way, one after the other.
-async function play(maxTries: number, runs: Pair[], { code = "", noTest = false, whyStop }: { code?: string; noTest?: boolean; whyStop?: () => string } = {}) {
+async function play(maxTries: number, runs: Pair[], { code = "", noTest = false, usesNewCode, whyStop }: { code?: string; usesNewCode?: boolean; noTest?: boolean; whyStop?: () => string } = {}) {
   const left = [...runs];
   const feedback: (FailedTry | undefined)[] = [];
   const verdict = await testClaim(maxTries, {
     write: async (_tryNumber, failed) => {
       feedback.push(failed);
-      return noTest ? null : { testName: "works", code };
+      return noTest ? null : { testName: "works", code, usesNewCode };
     },
-    run: async () => {
+    run: async (_tryNumber, _test, runNumber, knownBase) => {
+      // Only code that is missing on base makes it needless to run the test there again.
+      assert.equal(knownBase?.result, usesNewCode && runNumber > 1 ? "did not build" : undefined);
       const next = left.shift();
       assert.ok(next, "The test ran more often than expected.");
       return { base: { result: next[0], details: "base output" }, head: { result: next[1], details: "head output" } };
@@ -82,4 +84,19 @@ test("a test that hides type errors never runs", async () => {
 
 test("no test means couldn't test", async () => {
   assert.equal((await play(4, [], { noTest: true })).verdict.result, "couldn't test");
+});
+
+test("a test for a new feature is run again, but not written again because of base", async () => {
+  const works: Pair = ["did not build", "passed"];
+  assert.equal((await play(4, Array(PROOF_RUNS).fill(works), { usesNewCode: true })).verdict.result, "works as claimed");
+  assert.equal((await play(4, [works, ["did not build", "failed"]], { usesNewCode: true })).verdict.reason, NOT_THE_SAME);
+  assert.equal((await play(4, [["did not build", "failed"]], { usesNewCode: true })).verdict.result, "not proven");
+  assert.equal((await play(4, [["did not build", "crashed"]], { usesNewCode: true })).verdict.result, "couldn't test");
+});
+
+test("a test for a new feature that head does not have either is written again", async () => {
+  const { verdict, feedback } = await play(4, [["did not build", "did not build"], ...Array<Pair>(PROOF_RUNS).fill(["did not build", "passed"])], { usesNewCode: true });
+  assert.equal(verdict.result, "works as claimed");
+  assert.match(feedback[1]!.problem, /does not compile on head/);
+  assert.equal(feedback[1]!.details, "head output");
 });

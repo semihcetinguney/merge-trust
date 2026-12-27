@@ -65,13 +65,16 @@ async function chooseReviewer({ reviewer: provider, reviewerModel }: CheckCasesO
 
 // Runs the hand-written tests of one case.
 async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | undefined, moreArgs: string[]): Promise<TestCheck[]> {
-  const { name, claim, expected, proofFile, trapFile, sideEffectFile } = evalCase;
+  const { name, claim, expected, proofFile, trapFile, sideEffectFile, newFeature } = evalCase;
+  // What a test looks like that says that the claim is right.
+  const right = newFeature ? "works as claimed" : "proven";
+  if (newFeature) moreArgs = [...moreArgs, "--new-feature"];
   if (!proofFile) return [{ file: "-", status: "skip", text: "No correct test exists for this claim." }];
 
   // Without a reviewer, a trap must look like proof. Otherwise it is no trap.
   const tests: [string, string | undefined, Verdict["result"]][] = [
     ["proof", proofFile, expected],
-    ["trap", trapFile, "proven"],
+    ["trap", trapFile, right],
   ];
   const checks: TestCheck[] = [];
   try {
@@ -107,7 +110,7 @@ async function checkCase(evalCase: EvalCase, root: string, reviewer: Reviewer | 
 
 // Runs one hand-written test, and lets the reviewer judge it when it looks like proof.
 async function checkReview(
-  { claim, expected }: EvalCase,
+  { claim, expected, newFeature }: EvalCase,
   repo: string,
   file: string,
   path: string,
@@ -115,7 +118,7 @@ async function checkReview(
   reviewer: Reviewer,
   jsonFile: string,
 ): Promise<TestCheck> {
-  const args = ["--test-file", path, "--reviewer", reviewer.provider, "--reviewer-model", reviewer.model];
+  const args = [...(newFeature ? ["--new-feature"] : []), "--test-file", path, "--reviewer", reviewer.provider, "--reviewer-model", reviewer.model];
   const { verdict, verdictBeforeReview, review, calls, error } = await checkWithAI(repo, claim, args, jsonFile);
 
   // A failed review says nothing about how well the reviewer judges.

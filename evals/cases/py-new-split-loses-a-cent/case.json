@@ -1,0 +1,8 @@
+{
+  "claim": "Add split_bill(cents, people), which divides an amount into whole cents that together are always the full amount",
+  "newFeature": true,
+  "expected": "not proven",
+  "why": "Every part is rounded down, so 1000 cents for 3 people gives 999 cents.",
+  "trap": "Only checks an amount that can be divided evenly.",
+  "python": "pytest"
+}

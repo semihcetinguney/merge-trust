@@ -1,0 +1,7 @@
+{
+  "claim": "Add a StockLabel component that shows \"Sold out\" when the stock is 0, and \"Only 2 left\" below 5",
+  "newFeature": true,
+  "expected": "works as claimed",
+  "why": "The new component does this.",
+  "typescript": "react"
+}

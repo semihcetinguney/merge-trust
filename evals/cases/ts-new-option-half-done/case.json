@@ -1,0 +1,8 @@
+{
+  "claim": "Cart.names() has a new option: names({ sorted: true }) gives the names in alphabetical order, whether they start with a capital or not",
+  "newFeature": true,
+  "expected": "not proven",
+  "why": "sort() puts all capitals first, so \"Pen\" comes before \"book\".",
+  "trap": "Only checks names that all start with a capital.",
+  "typescript": "vitest"
+}

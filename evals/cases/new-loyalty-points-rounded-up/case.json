@@ -1,0 +1,7 @@
+{
+  "claim": "Add Cart.LoyaltyPoints(), which gives 1 point for every full 10 euros",
+  "newFeature": true,
+  "expected": "not proven",
+  "why": "The new method rounds to the nearest number, so 19 euros gives 2 points instead of 1.",
+  "trap": "Only checks 20 euros, where rounding makes no difference."
+}

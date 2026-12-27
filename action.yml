@@ -1,5 +1,5 @@
 name: MergeTrust
-description: Checks whether a .NET, TypeScript or Python pull request does what its title claims, and posts the verdict as a comment.
+description: Checks whether a .NET, TypeScript or Python pull request does what it claims, and posts the verdict as a comment.
 author: Semih Cetinguney
 
 branding:
@@ -45,7 +45,7 @@ inputs:
 
 outputs:
   verdict:
-    description: "proven, not proven or couldn't test. Empty when the pull request was skipped."
+    description: "proven, works as claimed, not proven or couldn't test. Empty when the pull request was skipped."
     value: ${{ steps.comment.outputs.verdict }}
 
 runs:
