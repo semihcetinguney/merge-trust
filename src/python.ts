@@ -52,7 +52,9 @@ export async function installPython(workspace: Workspace, { folder }: PythonSetu
   }
 
   const { project, forTests } = await whatToInstall(workspace, cwd, (args) => tool(python, "reading pyproject.toml", args));
-  const install = (args: string[]) => tool(python, "pip install", ["-m", "pip", "install", "--quiet", ...args, "pytest"]);
+  // Windows has no list of time zones that Python can read, so zoneinfo needs this package there.
+  const timeZones = workspace.path.sep === "\\" ? ["tzdata"] : [];
+  const install = (args: string[]) => tool(python, "pip install", ["-m", "pip", "install", "--quiet", ...args, "pytest", ...timeZones]);
   let result = await install([...project(true), ...forTests]);
   if (result.exitCode !== 0) {
     // Development packages can need more than a test does, such as a compiler. The test may work without them.

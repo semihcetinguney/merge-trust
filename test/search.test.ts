@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, symlink } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { AnthropicProvider } from "../src/anthropic.ts";
 import { createCodeSearch, maySee } from "../src/code-search.ts";
 import { limitSize } from "../src/context.ts";
+import { git } from "../src/git.ts";
 import { UnusableAnswerError, type ToolBox } from "../src/provider.ts";
 import { createTestRepo } from "./helpers.ts";
 
@@ -24,7 +25,11 @@ async function search(t: TestContext) {
   await repo.write(".env", "KEY=cart_total");
   await repo.write("settings.py", "KEY = 'cart_total'");
   await repo.write("src/keys.py", `cart_total = "sk-ant-${"a".repeat(30)}"`);
-  await symlink("/etc/passwd", join(repo.dir, "src", "link.py"));
+  // Made by Git, because Windows only lets a program create a link with extra rights.
+  await git(repo.dir, ["config", "core.symlinks", "false"]);
+  await repo.write("src/link.py", "/etc/passwd");
+  const link = await git(repo.dir, ["hash-object", "-w", "--no-filters", "src/link.py"]);
+  await git(repo.dir, ["update-index", "--add", "--cacheinfo", `120000,${link},src/link.py`]);
   const base = await repo.commit("src/cart.py", "def cart_total(items):\n    return 1\n");
   const head = await repo.commit("src/cart.py", "def cart_total(items):\n    return 2\n");
   const log: string[] = [];
