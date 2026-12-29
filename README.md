@@ -68,6 +68,8 @@ MergeTrust checks a change as TypeScript when it changes `.ts` or `.tsx` files, 
 - The new test is a Vitest or Jest test, whichever your project uses. It is saved next to an existing test, in the temporary copies only.
 - MergeTrust checks the types of the new test on both versions. Vitest does not do that itself, and then a test that uses something the old code does not have could look like proof. Type errors in other files are ignored.
 - It installs your packages with npm, pnpm or Yarn, depending on your lockfile. This needs an internet connection, unless they are already in the cache. pnpm and Yarn do not have to be installed.
+- It uses the settings file that your `test` script names, such as `jest --config scripts/jest.config.js`.
+- Tests that run in a real browser, such as with Vitest's browser mode, do not work in the sandbox. The verdict is then `couldn't test`.
 - Install scripts are turned off, so a project that needs one, for example to generate code, can end with `couldn't test`. So can a package in a monorepo that must be built before its tests run.
 - Before the AI call it runs a small test that must pass. If that fails, nothing is sent to the AI.
 - If a change touches both C# and TypeScript code that can be tested, choose one with `--test-project`: a `.csproj` or `package.json` file.
@@ -104,7 +106,7 @@ MergeTrust checks a change as Python when it changes `.py` files outside the tes
 
 The title of a pull request is often vague, and the description says more. With `--pr`, MergeTrust therefore also reads the description and the issues that it closes, such as "Fixes #12", up to 3 of them:
 
-1. One extra AI call lists what the author claims. MergeTrust drops a claim when the words it is based on are not in the text.
+1. One extra AI call lists what the author claims. MergeTrust drops a claim when the words it is based on are not in the text. Something that stays the same, such as "other names still work", is not a claim, because a test cannot show a difference there.
 2. Each claim gets its own test and its own verdict. At most 3 claims are checked, or 1 to 5 with `--max-claims`. The others are listed as not checked.
 3. The change is `proven` when all checked claims are proven, or `works as claimed` when some of them are about [new features](#new-features). One claim that is `not proven` makes the whole result `not proven`.
 
@@ -349,7 +351,7 @@ What it does not do:
 
 ### Limit the cost
 
-For one claim, MergeTrust makes at most 5 AI calls: 4 to write a test, and 1 to review it. A description costs 1 small call to find the claims, and each claim is then a check of its own, so 3 claims take at most 16 calls. With `--side-effects` there are at most 4 more. With `--search` a call has several steps, and each step costs money. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
+For one claim, MergeTrust makes at most 5 AI calls: 4 to write a test, and 1 to review it. A description costs 1 small call to find the claims, and each claim is then a check of its own, so 3 claims take at most 16 calls. With `--provider anthropic`, the code is stored for a few minutes when there is more than one claim. Reading it again for the next claim is then much cheaper. With `--side-effects` there are at most 4 more. With `--search` a call has several steps, and each step costs money. With `--max-cost 0.50`, MergeTrust starts no new call once $0.50 is spent:
 
 - The cost of a call is only known afterwards, so the last call can go over the limit.
 - If the limit stops a new try or the review, the verdict is `couldn't test`, with exit code 2. A test that was not reviewed never counts as proof when you asked for a review.

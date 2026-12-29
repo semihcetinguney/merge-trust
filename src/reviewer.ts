@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ChangeContext } from "./context.js";
 import type { NewTest } from "./new-test.js";
 import type { AIAnswer, AIProvider } from "./provider.js";
-import { contextParts, formatUsage, frameworkName, hidePersonalDetails, section, type Prompt } from "./test-writer.js";
+import { buildInput, formatUsage, frameworkName, hidePersonalDetails, section, type Prompt } from "./test-writer.js";
 
 // The structure of the reviewer's answer. The reason comes first, so the model explains before it decides.
 const Review = z.object({
@@ -47,15 +47,14 @@ export function buildReviewPrompt(
   test: NewTest,
   baseFailure: string,
   checkoutDirs: string[],
-  isNewFeature = false,
+  { isNewFeature = false, reuse = false } = {},
 ): Prompt {
-  const parts = [
-    ...contextParts(claim, context, { forReview: true }),
+  const more = [
     section("test to review", test.code),
     section("failure of the test on base", hidePersonalDetails(baseFailure, checkoutDirs)),
   ];
   const instructions = (isNewFeature ? newFeatureInstructionsFor : instructionsFor)(frameworkName(context));
-  return { instructions, input: parts.join("\n\n") };
+  return { instructions, ...buildInput(claim, context, { forReview: true, reuse, more }) };
 }
 
 export function reviewTest(provider: AIProvider, prompt: Prompt): Promise<AIAnswer<Review>> {

@@ -229,7 +229,7 @@ program
         console.log();
         console.log(`Asking ${reviewer.model} to review the test...`);
         item.verdictBeforeReview = verdict;
-        const prompt = buildReviewPrompt(item.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs, verdict.result === "works as claimed");
+        const prompt = buildReviewPrompt(item.claim, context, lastRun.test, lastRun.baseFailure, checkoutDirs, { isNewFeature: verdict.result === "works as claimed", reuse: result.claims !== undefined });
         try {
           const answer = await recordCall(result.calls, "reviewer", reviewer.model, reviewTest(reviewer, prompt));
           item.review = answer.value;
@@ -320,7 +320,7 @@ program
       // The whole check of one claim. Its number keeps the files of its runs apart from those of other claims.
       const checkOneClaim = async (item: ClaimResult, claimNumber: number): Promise<Verdict> => {
         let lastRun: LastRun | undefined;
-        const firstPrompt = buildPrompt(item.claim, context);
+        const firstPrompt = buildPrompt(item.claim, context, result.claims !== undefined);
         const run: TrySteps["run"] = async (tryNumber, test, runNumber, knownBase) => {
           const both = await runOnBoth(test, `${claimNumber}-${tryNumber}`, runNumber, knownBase);
           if (runNumber === 1) {

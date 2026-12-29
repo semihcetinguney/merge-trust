@@ -4,6 +4,7 @@ import type { z } from "zod";
 export interface AIRequest<T> {
   instructions: string; // how the model must do the job
   input: string; // what it must work on
+  sharedInput?: string; // the start of `input`, when a later question has the same start; a provider can use that to make it cheaper
   schema: z.ZodType<T>; // the structure the answer must have
   toolBox?: ToolBox; // what the model may use before it answers; only for a provider with `canUseTools`
 }
