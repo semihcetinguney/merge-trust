@@ -9,7 +9,7 @@ const MAX_OUTPUT_TOKENS = 16_000;
 
 // US dollars per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
 // on 2026-12-27. Used only to show the cost, so an unknown model still works.
-// `cacheRead` is for input that the model already read in an earlier round of the same question.
+// `cacheRead` is for input that the model already read in an earlier round of the same question, or as the shared start of an earlier question.
 export const ANTHROPIC_PRICES: Record<string, Price & { cacheRead: number }> = {
   "claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2 },
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2 },
@@ -17,7 +17,7 @@ export const ANTHROPIC_PRICES: Record<string, Price & { cacheRead: number }> = {
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01 }, // for prompts up to 100,000 tokens
 };
 
-// Storing input for the next round costs a quarter more than reading it once.
+// Storing input for the next round or question costs a quarter more than reading it once.
 const CACHE_WRITE = 1.25;
 
 // Haiku 5.5 costs 5 times as much for a longer prompt.
@@ -34,7 +34,7 @@ export class AnthropicProvider implements AIProvider {
 
   async ask<T>(request: AIRequest<T>): Promise<AIAnswer<T>> {
     const { toolBox } = request;
-    const messages: Anthropic.MessageParam[] = [{ role: "user", content: request.input }];
+    const messages: Anthropic.MessageParam[] = [{ role: "user", content: contentOf(request) }];
     const usage: Usage = { model: this.model, inputTokens: 0, outputTokens: 0, costUsd: 0 };
 
     // Without tools, the first answer is the final one.
@@ -83,6 +83,15 @@ export class AnthropicProvider implements AIProvider {
       return { value: checked.data, ...usage };
     }
   }
+}
+
+// The shared start is kept for five minutes after its last use, so the next question with the same start is much cheaper.
+function contentOf({ input, sharedInput }: AIRequest<unknown>): Anthropic.MessageParam["content"] {
+  if (!sharedInput || sharedInput === input || !input.startsWith(sharedInput)) return input;
+  return [
+    { type: "text", text: sharedInput, cache_control: { type: "ephemeral" } },
+    { type: "text", text: input.slice(sharedInput.length) },
+  ];
 }
 
 function describeTool({ name, description, schema }: AITool): Anthropic.Tool {

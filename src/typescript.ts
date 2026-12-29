@@ -17,6 +17,7 @@ interface Tools {
   packageDir: string; // where the tests run
   tsc: string;
   runner: string; // the program of Vitest or Jest, or of Angular when that starts Vitest
+  config: string | undefined; // the settings file that the project's own test command names, relative to `packageDir`
   angular: AngularTarget | undefined; // only when the runner is Angular's
   tsconfig: string | undefined; // the project's own
   jestTypes: boolean; // whether @types/jest is installed
@@ -75,7 +76,9 @@ export async function prepareTypeScript(
       const { result, details } = await runTypeScriptTest(tools, framework, report, timeoutSeconds);
       // The only thing the test for React checks is whether there is a DOM. Without one, the test can still render to text.
       if (setup.library === "react" && result === "failed") hasDom = false;
-      else if (result !== "passed") {
+      else if (needsBrowser(details)) {
+        return { reason: `the tests of this project run in a real browser, which is not installed ${workspace.goOffline ? "in the sandbox. MergeTrust does not support such tests there" : "on this computer"}.`, output: details };
+      } else if (result !== "passed") {
         return { reason: `a small test that must pass does not work in ${posix.dirname(testPath)} on ${workspace.name} (${result}).`, output: details };
       }
     } finally {
@@ -100,6 +103,28 @@ export async function prepareTypeScript(
       },
     },
   };
+}
+
+// Vitest can run tests in a browser. These are the errors of Playwright and Puppeteer when theirs is missing.
+export function needsBrowser(output: string): boolean {
+  return /browserType\.launch: Executable doesn't exist|Could not find Chrom(e|ium)\b/.test(output);
+}
+
+// The settings file in a command such as "jest --config ./scripts/jest.config.js". Without it, the test would run
+// with other settings than the project's own tests. Settings that are written in the command itself are not supported.
+export function configInScript(packageText: string, framework: Framework): string | undefined {
+  let script: unknown;
+  try {
+    script = Object(Object(JSON.parse(packageText)).scripts).test;
+  } catch {
+    return undefined;
+  }
+  if (typeof script !== "string") return undefined;
+  // Only the options of this program, and not those of another one in the same line.
+  const [, options] = new RegExp(`(?:^|[\\s/])${framework}(?=\\s)([^&|;]*)`).exec(script) ?? [];
+  const [, inDouble, inSingle, plain] = /\s(?:--config|-c)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(options ?? "") ?? [];
+  const config = inDouble ?? inSingle ?? plain;
+  return config?.startsWith("{") ? undefined : config;
 }
 
 // A small test that shows whether the new test can work at all. It needs what a test of the changed code needs.
@@ -143,6 +168,7 @@ async function findTools(workspace: Workspace, setup: TypeScriptSetup, timeoutSe
     packageDir,
     tsc,
     runner,
+    config: configInScript(await workspace.readFile(join(workspace.dir, packageFile.path)), framework),
     angular,
     tsconfig: await findTsconfig(workspace, dirname(testFile), tsc, sources, run),
     jestTypes,
@@ -312,13 +338,14 @@ interface Report {
 }
 
 async function runFramework(tools: Tools, framework: Framework, report: string, run: Run): Promise<SingleTestRun> {
-  const { workspace, testFile, packageDir, runner, angular, needsVmModules } = tools;
+  const { workspace, testFile, packageDir, runner, config, angular, needsVmModules } = tools;
   const args = angular
     ? ["test", angular.project, "--watch=false", `--include=${angular.include}`, "--reporters=json", `--output-file=${report}`, "--coverage=false", "--progress=false"]
     : framework === "vitest"
       ? ["run", NEW_TEST_NAME, "--reporter=json", `--outputFile=${report}`, "--coverage.enabled=false", "--retry=0"]
       : // A relative path, because Jest compares it with the long form of a short Windows path.
         ["--ci", "--json", `--outputFile=${report}`, "--coverage=false", "--watchman=false", "--runTestsByPath", workspace.path.relative(packageDir, testFile)];
+  if (config && !angular) args.push(`--config=${config}`);
   const nodeOptions = needsVmModules ? { NODE_OPTIONS: `${workspace.env.NODE_OPTIONS ?? ""} --experimental-vm-modules`.trim() } : {};
   const { exitCode, output } = await run(workspace.node, [runner, ...args], {
     name: FRAMEWORK_NAMES[framework],
